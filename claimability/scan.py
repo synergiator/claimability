@@ -125,8 +125,26 @@ _PROHIBITION_RE = re.compile(
     r"\bmay\s+be\s+closed\b|"
     r"\bwill\s+be\s+(?:closed|rejected|locked)\b|"
     r"\bwill\s+(?:be\s+)?reject\w*\b|\brejected\b|"
-    r"\bno\s+ai\b|\bdisallow\w*\b|\bforbidden\b|\bmust\s+not\b"
+    r"\bno\s+ai[-\s]+(?:generated|assisted|contributions?|code|"
+    r"pull\s+requests?|prs?|issues?|content|prose)\b|"
+    r"\bdisallow\w*\b|\bforbidden\b|\bmust\s+not\b"
     r")"
+)
+
+# A prohibition match preceded by a negation is not a prohibition, e.g.
+# "nothing is rejected", "no AI-generated PRs will be rejected",
+# "AI contributions are not prohibited". The negation may sit up to a few
+# words before the matched prohibition word.
+_PROHIBITION_NEGATION_BEFORE_RE = re.compile(
+    r"(?i)\b(?:nothing|never|no|not|nobody|none)\b(?:\s+[\w'-]+){0,5}\s*$"
+)
+
+# Double negative where the prohibition match itself starts with "no", e.g.
+# "No AI-generated PRs will be rejected" (= not rejected).
+_PROHIBITION_DOUBLE_NEGATION_AFTER_RE = re.compile(
+    r"(?i)^\s*(?:[\w'-]+\s+){0,4}"
+    r"(?:will\s+be|is|are|get|gets)\s+"
+    r"(?:rejected|closed|locked|banned|prohibited|blocked|denied|refused|removed|deleted)\b"
 )
 
 # Permission matches that are really exceptions to acceptance, e.g.
@@ -280,6 +298,18 @@ def _is_exception_permission(sentence, match):
     )
 
 
+def _is_negated_prohibition(sentence, match):
+    """True if a prohibition match is negated (single or double negative)."""
+    before = sentence[:match.start()]
+    if _PROHIBITION_NEGATION_BEFORE_RE.search(before[-48:]):
+        return True
+    if re.match(r"(?i)^no\b", match.group(0)):
+        after = sentence[match.end():]
+        if _PROHIBITION_DOUBLE_NEGATION_AFTER_RE.search(after):
+            return True
+    return False
+
+
 def _classify_sentence(sentence):
     """Return (kind, evidence) for one sentence; kind is prohibited/permitted/None."""
     term_matches = list(_AI_TERM_RE.finditer(sentence))
@@ -290,6 +320,8 @@ def _classify_sentence(sentence):
         for term in term_matches:
             for match in pattern.finditer(sentence):
                 if kind == "permitted" and _is_exception_permission(sentence, match):
+                    continue
+                if kind == "prohibited" and _is_negated_prohibition(sentence, match):
                     continue
                 proximity = min(
                     abs(match.start() - term.end()),

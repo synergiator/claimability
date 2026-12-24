@@ -539,6 +539,30 @@ class ContributingAiPolicyTests(unittest.TestCase):
         )
         self.assertEqual(policy, "permitted")
 
+    def test_nothing_is_rejected_is_not_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "AI-assistance box; nothing is rejected for it.\n"
+        )
+        self.assertNotEqual(policy, "prohibited")
+
+    def test_no_ai_at_all_budget_choice_is_not_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "| A chat plan (Claude Pro, ChatGPT Plus, Gemini...) or no AI at all | Research |\n"
+        )
+        self.assertNotEqual(policy, "prohibited")
+
+    def test_no_ai_generated_prs_will_be_rejected_is_not_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "No AI-generated PRs will be rejected.\n"
+        )
+        self.assertNotEqual(policy, "prohibited")
+
+    def test_no_ai_generated_code_is_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "No AI-generated code is allowed.\n"
+        )
+        self.assertEqual(policy, "prohibited")
+
     def test_classifier_evidence_trimmed_to_240_chars(self):
         long = "x" * 300 + " AI-generated pull requests will be closed.\n"
         policy, evidence = classify_contributing_ai_policy(long)
