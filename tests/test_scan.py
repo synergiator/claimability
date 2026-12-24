@@ -1,0 +1,399 @@
+import base64
+import json
+import unittest
+from datetime import datetime, timezone
+
+from claimability import scan
+from claimability.scan import (
+    RateLimitError,
+    parse_repo_url,
+    scan_repo,
+)
+
+NOW = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _pr(login="alice", assoc="CONTRIBUTOR", merged_at="2026-12-20T12:00:00Z",
+        created_at="2026-12-15T12:00:00Z", user_type="User", number=1):
+    return {
+        "number": number,
+        "html_url": f"https://github.com/o/r/pull/{number}",
+        "author_association": assoc,
+        "user": {"login": login, "type": user_type},
+        "merged_at": merged_at,
+        "created_at": created_at,
+        "updated_at": "2026-12-21T12:00:00Z",
+    }
+
+
+def _repo(**overrides):
+    data = {
+        "name": "r",
+        "full_name": "o/r",
+        "owner": {"login": "o"},
+        "license": {"spdx_id": "MIT"},
+        "has_issues": True,
+        "archived": False,
+        "pushed_at": "2026-12-20T10:00:00Z",
+    }
+    data.update(overrides)
+    return data
+
+
+class FakeGitHub:
+    """In-memory fake for the injectable github_get(path, token)."""
+
+    def __init__(self, routes=None):
+        self.routes = routes or {}
+        self.calls = []
+
+    def __call__(self, path, token=None):
+        self.calls.append(path)
+        for prefix in sorted(self.routes, key=len, reverse=True):
+            value = self.routes[prefix]
+            if path == prefix or path.startswith(prefix):
+                if isinstance(value, Exception):
+                    raise value
+                return value, {"x-ratelimit-remaining": "59"}
+        raise scan.GitHubError(404, "not found: " + path)
+
+
+def _base_routes(**overrides):
+    routes = {
+        "/repos/o/r": _repo(),
+        "/repos/o/r/contents/AGENTS.md": {"name": "AGENTS.md", "type": "file"},
+        "/repos/o/r/contents/CONTRIBUTING.md": {"name": "CONTRIBUTING.md", "type": "file"},
+        "/repos/o/r/pulls": [_pr()],
+        "/repos/o/r/issues": [],
+        "/repos/o/r/releases": [{"published_at": "2026-11-24T12:00:00Z"}],
+    }
+    routes.update(overrides)
+    return routes
+
+
+def _scan(routes=None, url="https://github.com/o/r", **kwargs):
+    gh = routes if isinstance(routes, FakeGitHub) else FakeGitHub(routes or _base_routes())
+    return scan_repo(url, github_get=gh, now=NOW, **kwargs), gh
+
+
+class ParseRepoUrlTests(unittest.TestCase):
+    def test_accepts_plain_url(self):
+        self.assertEqual(parse_repo_url("https://github.com/openbao/openbao"), ("openbao", "openbao"))
+
+    def test_accepts_git_suffix_and_trailing_slash(self):
+        self.assertEqual(parse_repo_url("https://github.com/o/r.git"), ("o", "r"))
+        self.assertEqual(parse_repo_url("https://github.com/o/r/"), ("o", "r"))
+
+    def test_rejects_non_github_and_malformed(self):
+        for bad in [
+            "",
+            "https://gitlab.com/o/r",
+            "http://github.com/o/r",
+            "https://github.com/o",
+            "https://github.com/o/r/issues",
+            "github.com/o/r",
+            "https://github.com/o/r/extra",
+        ]:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    parse_repo_url(bad)
+
+
+class GithubGetTests(unittest.TestCase):
+    def test_raises_rate_limit_error_on_403_remaining_zero(self):
+        import io
+        import urllib.error
+
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1790000000"}
+        err = urllib.error.HTTPError("https://api.github.com/x", 403, "rate limited", headers, io.BytesIO(b"{}"))
+        orig = scan.urllib.request.urlopen
+
+        def fake_urlopen(req, timeout=15):
+            raise err
+
+        scan.urllib.request.urlopen = fake_urlopen
+        try:
+            with self.assertRaises(RateLimitError) as ctx:
+                scan.github_get("/repos/o/r", None)
+            self.assertEqual(ctx.exception.reset_at, 1790000000)
+        finally:
+            scan.urllib.request.urlopen = orig
+
+
+class ScanBasicsTests(unittest.TestCase):
+    def test_response_contract_and_likely_band(self):
+        result, _ = _scan()
+        for key in ("url", "owner", "scanned_at", "band", "fuzziness", "near_fail", "exceptions_applied", "signals"):
+            self.assertIn(key, result)
+        self.assertEqual(result["url"], "https://github.com/o/r")
+        self.assertEqual(result["owner"], "o")
+        self.assertEqual(result["band"], "borderline")
+        self.assertEqual(result["near_fail"], [])
+        self.assertEqual(result["exceptions_applied"], [])
+        sig = result["signals"]
+        for key in ("license", "agent_guidance", "contributing", "has_issues", "archived",
+                    "outside_merges_90d", "unassigned_bugs", "activity"):
+            self.assertIn(key, sig)
+        self.assertEqual(sig["license"]["spdx"], "MIT")
+        self.assertTrue(sig["license"]["free_class"])
+        self.assertFalse(sig["license"]["free_but_review"])
+        self.assertEqual(sig["agent_guidance"], {"path": "AGENTS.md", "present": True})
+        self.assertEqual(sig["contributing"], {"present": True})
+        self.assertEqual(sig["has_issues"], {"value": True})
+        self.assertEqual(sig["archived"], {"value": False})
+        self.assertEqual(sig["outside_merges_90d"]["merged"], 1)
+        self.assertEqual(sig["outside_merges_90d"]["sampled"], 1)
+        self.assertEqual(sig["outside_merges_90d"]["median_days"], 5.0)
+        self.assertEqual(sig["outside_merges_90d"]["sample_urls"], ["https://github.com/o/r/pull/1"])
+        self.assertEqual(sig["unassigned_bugs"], {"count": 0})
+        self.assertEqual(sig["activity"]["pushed_at"], "2026-12-20")
+        self.assertEqual(sig["activity"]["latest_release_days"], 30)
+
+
+class LicenseTests(unittest.TestCase):
+    def test_unknown_spdx_reads_license_header_busl(self):
+        routes = _base_routes(**{
+            "/repos/o/r": _repo(license={"spdx_id": "NOASSERTION"}),
+            "/repos/o/r/contents/LICENSE": {
+                "type": "file",
+                "content": base64.b64encode(b"Business Source License 1.1\n...").decode(),
+                "license": {"spdx_id": "NOASSERTION"},
+            },
+        })
+        result, gh = _scan(routes)
+        lic = result["signals"]["license"]
+        self.assertFalse(lic["free_class"])
+        self.assertIn("Business Source License", lic["file_header"])
+        reasons = {nf["reason"]: nf for nf in result["near_fail"]}
+        self.assertIn("license_nonfree", reasons)
+        self.assertTrue(any(c.endswith("/contents/LICENSE") for c in gh.calls))
+        self.assertEqual(result["band"], "reject")
+
+    def test_unknown_spdx_with_free_header_is_free(self):
+        routes = _base_routes(**{
+            "/repos/o/r": _repo(license={"spdx_id": "NOASSERTION"}),
+            "/repos/o/r/contents/LICENSE": {
+                "type": "file",
+                "content": base64.b64encode(b"Mozilla Public License Version 2.0\n...").decode(),
+                "license": {"spdx_id": "NOASSERTION"},
+            },
+        })
+        result, _ = _scan(routes)
+        lic = result["signals"]["license"]
+        self.assertTrue(lic["free_class"])
+        self.assertIn("Mozilla Public License", lic["file_header"])
+        self.assertNotIn("license_nonfree", [nf["reason"] for nf in result["near_fail"]])
+
+    def test_none_license_without_file_is_nonfree(self):
+        routes = _base_routes(**{"/repos/o/r": _repo(license=None)})
+        result, _ = _scan(routes)
+        lic = result["signals"]["license"]
+        self.assertIsNone(lic["spdx"])
+        self.assertFalse(lic["free_class"])
+        self.assertIsNone(lic["file_header"])
+        self.assertIn("license_nonfree", [nf["reason"] for nf in result["near_fail"]])
+
+    def test_copyleft_is_free_but_review_and_not_near_fail(self):
+        for spdx in ("GPL-3.0", "AGPL-3.0-only", "LGPL-2.1"):
+            with self.subTest(spdx=spdx):
+                routes = _base_routes(**{"/repos/o/r": _repo(license={"spdx_id": spdx})})
+                result, _ = _scan(routes)
+                lic = result["signals"]["license"]
+                self.assertTrue(lic["free_but_review"])
+                self.assertTrue(lic["free_class"])
+                self.assertNotIn("license_nonfree", [nf["reason"] for nf in result["near_fail"]])
+                self.assertEqual(result["band"], "borderline")
+
+    def test_allowlist_spdx_does_not_fetch_license(self):
+        result, gh = _scan()
+        self.assertFalse(any(c.endswith("/license") for c in gh.calls))
+
+
+class NearFailTests(unittest.TestCase):
+    def test_missing_agent_guidance(self):
+        routes = _base_routes()
+        routes.pop("/repos/o/r/contents/AGENTS.md")
+        result, _ = _scan(routes)
+        self.assertEqual(result["signals"]["agent_guidance"]["present"], False)
+        reasons = [nf["reason"] for nf in result["near_fail"]]
+        self.assertIn("no_agent_guidance", reasons)
+        self.assertEqual(result["band"], "reject")
+
+    def test_archived_and_has_issues_false(self):
+        routes = _base_routes(**{"/repos/o/r": _repo(archived=True, has_issues=False)})
+        result, _ = _scan(routes)
+        reasons = [nf["reason"] for nf in result["near_fail"]]
+        self.assertIn("archived", reasons)
+        self.assertIn("has_issues_false", reasons)
+        self.assertEqual(result["band"], "reject")
+
+    def test_zero_outside_merges(self):
+        routes = _base_routes(**{"/repos/o/r/pulls": [_pr(assoc="OWNER"), _pr(login="dependabot[bot]", number=2)]})
+        result, _ = _scan(routes)
+        sig = result["signals"]["outside_merges_90d"]
+        self.assertEqual(sig["merged"], 0)
+        self.assertEqual(sig["sampled"], 2)
+        self.assertIn("no_outside_merges_90d", [nf["reason"] for nf in result["near_fail"]])
+        self.assertEqual(result["band"], "reject")
+
+
+class OutsideMergesTests(unittest.TestCase):
+    def test_filters_insiders_bots_and_old_merges(self):
+        prs = [
+            _pr(login="alice", assoc="CONTRIBUTOR", number=1,
+                created_at="2026-12-10T12:00:00Z", merged_at="2026-12-14T12:00:00Z"),  # 4d
+            _pr(login="bob", assoc="FIRST_TIME_CONTRIBUTOR", number=2,
+                created_at="2026-11-01T12:00:00Z", merged_at="2026-11-11T12:00:00Z"),  # 10d
+            _pr(login="owner", assoc="OWNER", number=3),
+            _pr(login="member", assoc="MEMBER", number=4),
+            _pr(login="collab", assoc="COLLABORATOR", number=5),
+            _pr(login="renovate[bot]", assoc="NONE", user_type="Bot", number=6),
+            _pr(login="bot-user", assoc="NONE", user_type="Bot", number=7),
+            _pr(login="carol", assoc="CONTRIBUTOR", number=8,
+                created_at="2026-01-01T12:00:00Z", merged_at="2026-02-01T12:00:00Z"),  # old
+            _pr(login="dave", assoc="CONTRIBUTOR", number=9, merged_at=None),  # unmerged
+        ]
+        routes = _base_routes(**{"/repos/o/r/pulls": prs})
+        result, _ = _scan(routes)
+        sig = result["signals"]["outside_merges_90d"]
+        self.assertEqual(sig["merged"], 2)
+        self.assertEqual(sig["sampled"], 9)
+        self.assertEqual(sig["median_days"], 7.0)
+        self.assertEqual(sig["sample_urls"], [
+            "https://github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/2",
+        ])
+
+
+class UnassignedBugsTests(unittest.TestCase):
+    def test_counts_open_unassigned_bug_issues_not_prs(self):
+        issues = [
+            {"number": 1, "assignees": [], "labels": [{"name": "bug"}], "pull_request": None},
+            {"number": 2, "assignees": [], "labels": [{"name": "Bug"}], "pull_request": None},
+            {"number": 3, "assignees": [{"login": "a"}], "labels": [{"name": "bug"}]},
+            {"number": 4, "assignees": [], "labels": [{"name": "enhancement"}]},
+            {"number": 5, "assignees": [], "labels": [{"name": "bug"}], "pull_request": {"url": "x"}},
+        ]
+        routes = _base_routes(**{"/repos/o/r/issues": issues})
+        result, _ = _scan(routes)
+        self.assertEqual(result["signals"]["unassigned_bugs"], {"count": 2})
+
+
+class OwnRepoTests(unittest.TestCase):
+    def test_synergiator_owner_short_circuits_to_own_repo(self):
+        routes = {
+            "/repos/synergiator/claimability": _repo(owner={"login": "synergiator"},
+                                                      license={"spdx_id": "NOASSERTION"},
+                                                      archived=False),
+            "/repos/synergiator/claimability/pulls": [],
+            "/repos/synergiator/claimability/issues": [],
+            "/repos/synergiator/claimability/releases": [],
+        }
+        result, _ = _scan(routes, url="https://github.com/synergiator/claimability")
+        self.assertEqual(result["band"], "own_repo")
+        self.assertNotIn("no_outside_merges_90d", [nf["reason"] for nf in result["near_fail"]])
+
+
+class ExceptionTests(unittest.TestCase):
+    def test_exception_waives_own_near_fail_only(self):
+        routes = _base_routes()
+        routes.pop("/repos/o/r/contents/AGENTS.md")
+        result, _ = _scan(routes, exceptions=["no_agent_guidance"])
+        self.assertEqual(result["band"], "borderline")
+        self.assertEqual(result["exceptions_applied"], ["no_agent_guidance"])
+        entries = {nf["reason"]: nf for nf in result["near_fail"]}
+        self.assertIn("no_agent_guidance", entries)
+        self.assertTrue(entries["no_agent_guidance"]["waived"])
+        self.assertTrue(entries["no_agent_guidance"]["evidence"])
+
+    def test_exception_does_not_waive_other_near_fails(self):
+        routes = _base_routes(**{"/repos/o/r": _repo(archived=True)})
+        routes.pop("/repos/o/r/contents/AGENTS.md")
+        result, _ = _scan(routes, exceptions=["no_agent_guidance"])
+        self.assertEqual(result["band"], "reject")
+        entries = {nf["reason"]: nf for nf in result["near_fail"]}
+        self.assertTrue(entries["no_agent_guidance"]["waived"])
+        self.assertFalse(entries["archived"]["waived"])
+
+    def test_hard_condition_is_waivable(self):
+        routes = _base_routes(**{"/repos/o/r/pulls": []})
+        result, _ = _scan(routes, exceptions=["no_outside_merges_90d"])
+        entries = {nf["reason"]: nf for nf in result["near_fail"]}
+        self.assertTrue(entries["no_outside_merges_90d"]["waived"])
+        # outside_merges_90d was observed (sampled 0), so fuzziness can still be low
+        self.assertNotEqual(result["band"], "reject")
+
+    def test_unknown_exception_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            _scan(exceptions=["made_up_reason"])
+
+    def test_exception_echoed_even_without_matching_near_fail(self):
+        result, _ = _scan(exceptions=["archived"])
+        self.assertEqual(result["exceptions_applied"], ["archived"])
+        self.assertEqual(result["near_fail"], [])
+
+
+class LicenseUnknownTests(unittest.TestCase):
+    def test_license_fetch_error_marks_signal_unknown_and_not_near_fail(self):
+        routes = _base_routes(**{
+            "/repos/o/r": _repo(license={"spdx_id": "NOASSERTION"}),
+            "/repos/o/r/contents/LICENSE": scan.GitHubError(500, "boom"),
+        })
+        result, _ = _scan(routes)
+        lic = result["signals"]["license"]
+        self.assertIsNone(lic["free_class"])
+        self.assertIn("license", result["fuzziness"]["unknown"])
+        self.assertNotIn("license_nonfree", [nf["reason"] for nf in result["near_fail"]])
+
+
+class FuzzinessTests(unittest.TestCase):
+    def _routes_with_low_sample(self, n, unknown_releases=False, unknown_bugs=False):
+        prs = [_pr(number=i + 1) for i in range(n)]
+        routes = _base_routes(**{"/repos/o/r/pulls": prs})
+        if unknown_releases:
+            routes["/repos/o/r/releases"] = scan.GitHubError(500, "boom")
+        if unknown_bugs:
+            routes["/repos/o/r/issues"] = scan.GitHubError(500, "boom")
+        return routes
+
+    def test_low_requires_all_eight_and_sample_at_least_10(self):
+        result, _ = _scan(self._routes_with_low_sample(10))
+        fz = result["fuzziness"]
+        self.assertEqual(fz["total"], 8)
+        self.assertEqual(fz["observed"], 8)
+        self.assertEqual(fz["unknown"], [])
+        self.assertEqual(fz["sample_size"], 10)
+        self.assertEqual(fz["level"], "low")
+        self.assertEqual(result["band"], "likely")
+
+    def test_sample_under_10_is_high_and_borderline(self):
+        result, _ = _scan(self._routes_with_low_sample(9))
+        fz = result["fuzziness"]
+        self.assertEqual(fz["sample_size"], 9)
+        self.assertEqual(fz["level"], "high")
+        self.assertEqual(result["band"], "borderline")
+
+    def test_six_or_seven_observed_is_medium(self):
+        result, _ = _scan(self._routes_with_low_sample(12, unknown_releases=True))
+        fz = result["fuzziness"]
+        self.assertEqual(fz["observed"], 7)
+        self.assertEqual(fz["unknown"], ["activity"])
+        self.assertEqual(fz["level"], "medium")
+        self.assertEqual(result["band"], "borderline")
+
+    def test_fewer_than_six_observed_is_high(self):
+        result, _ = _scan(self._routes_with_low_sample(12, unknown_releases=True, unknown_bugs=True))
+        fz = result["fuzziness"]
+        self.assertEqual(fz["observed"], 6)
+        self.assertEqual(set(fz["unknown"]), {"activity", "unassigned_bugs"})
+        self.assertEqual(fz["level"], "medium")
+        # A 5th unknown pushes to high.
+        routes = self._routes_with_low_sample(12, unknown_releases=True, unknown_bugs=True)
+        routes["/repos/o/r/contents/CONTRIBUTING.md"] = scan.GitHubError(500, "boom")
+        result2, _ = _scan(routes)
+        self.assertEqual(result2["fuzziness"]["observed"], 5)
+        self.assertEqual(result2["fuzziness"]["level"], "high")
+
+
+if __name__ == "__main__":
+    unittest.main()
