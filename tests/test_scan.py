@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from claimability import scan
 from claimability.scan import (
     RateLimitError,
+    classify_contributing_ai_policy,
     parse_repo_url,
     scan_repo,
 )
@@ -58,11 +59,21 @@ class FakeGitHub:
         raise scan.GitHubError(404, "not found: " + path)
 
 
+def _contributing_payload(text):
+    return {
+        "name": "CONTRIBUTING.md",
+        "type": "file",
+        "content": base64.b64encode(text.encode("utf-8")).decode(),
+    }
+
+
 def _base_routes(**overrides):
     routes = {
         "/repos/o/r": _repo(),
         "/repos/o/r/contents/AGENTS.md": {"name": "AGENTS.md", "type": "file"},
-        "/repos/o/r/contents/CONTRIBUTING.md": {"name": "CONTRIBUTING.md", "type": "file"},
+        "/repos/o/r/contents/CONTRIBUTING.md": _contributing_payload(
+            "Contributions are welcome. Please open an issue first.\n"
+        ),
         "/repos/o/r/pulls": [_pr()],
         "/repos/o/r/issues": [],
         "/repos/o/r/releases": [{"published_at": "2026-11-24T12:00:00Z"}],
@@ -138,7 +149,12 @@ class ScanBasicsTests(unittest.TestCase):
         self.assertTrue(sig["license"]["free_class"])
         self.assertFalse(sig["license"]["free_but_review"])
         self.assertEqual(sig["agent_guidance"], {"path": "AGENTS.md", "present": True})
-        self.assertEqual(sig["contributing"], {"present": True})
+        self.assertEqual(sig["contributing"], {
+            "present": True,
+            "path": "CONTRIBUTING.md",
+            "ai_policy": "not_mentioned",
+            "evidence": None,
+        })
         self.assertEqual(sig["has_issues"], {"value": True})
         self.assertEqual(sig["archived"], {"value": False})
         self.assertEqual(sig["outside_merges_90d"]["merged"], 1)
@@ -472,6 +488,190 @@ class FuzzinessTests(unittest.TestCase):
         result2, _ = _scan(routes)
         self.assertEqual(result2["fuzziness"]["observed"], 5)
         self.assertEqual(result2["fuzziness"]["level"], "high")
+
+
+class ContributingAiPolicyTests(unittest.TestCase):
+    def test_classifier_empty_and_unclear(self):
+        self.assertEqual(classify_contributing_ai_policy(""), ("unclear", None))
+        self.assertEqual(classify_contributing_ai_policy("   \n\t"), ("unclear", None))
+        self.assertEqual(
+            classify_contributing_ai_policy("Please sign the CLA before submitting.\n"),
+            ("not_mentioned", None),
+        )
+
+    def test_classifier_prohibition_wins_over_permission_same_line(self):
+        policy, evidence = classify_contributing_ai_policy(
+            "AI-assisted patches are welcome, but machine-generated code is not accepted.\n"
+        )
+        self.assertEqual(policy, "prohibited")
+        self.assertIn("not accepted", evidence)
+
+    def test_classifier_evidence_trimmed_to_240_chars(self):
+        long = "x" * 300 + " AI-generated pull requests will be closed.\n"
+        policy, evidence = classify_contributing_ai_policy(long)
+        self.assertEqual(policy, "prohibited")
+        self.assertIsNotNone(evidence)
+        self.assertLessEqual(len(evidence), 240)
+
+    def test_contributing_prohibited_emits_near_fail(self):
+        routes = _base_routes(**{
+            "/repos/o/r/contents/CONTRIBUTING.md": _contributing_payload(
+                "We do not accept AI-generated pull requests.\n"
+            ),
+        })
+        result, _ = _scan(routes)
+        sig = result["signals"]["contributing"]
+        self.assertTrue(sig["present"])
+        self.assertEqual(sig["path"], "CONTRIBUTING.md")
+        self.assertEqual(sig["ai_policy"], "prohibited")
+        self.assertIn("AI-generated", sig["evidence"])
+        entries = {nf["reason"]: nf for nf in result["near_fail"]}
+        self.assertIn("ai_contributions_prohibited", entries)
+        self.assertFalse(entries["ai_contributions_prohibited"]["waived"])
+        self.assertIn("do not accept AI-generated", entries["ai_contributions_prohibited"]["evidence"])
+        self.assertEqual(result["band"], "reject")
+        self.assertEqual(result["fuzziness"]["observed"], 8)
+
+    def test_contributing_permitted_is_signal_only(self):
+        routes = _base_routes(**{
+            "/repos/o/r/contents/CONTRIBUTING.md": _contributing_payload(
+                "AI-assisted contributions are welcome.\n"
+            ),
+        })
+        result, _ = _scan(routes)
+        sig = result["signals"]["contributing"]
+        self.assertEqual(sig["ai_policy"], "permitted")
+        self.assertIn("AI-assisted contributions are welcome", sig["evidence"])
+        self.assertNotIn(
+            "ai_contributions_prohibited",
+            [nf["reason"] for nf in result["near_fail"]],
+        )
+        self.assertEqual(result["fuzziness"]["observed"], 8)
+
+    def test_contributing_not_mentioned(self):
+        routes = _base_routes(**{
+            "/repos/o/r/contents/CONTRIBUTING.md": _contributing_payload(
+                "Bug reports and documentation fixes are welcome.\n"
+            ),
+        })
+        result, _ = _scan(routes)
+        sig = result["signals"]["contributing"]
+        self.assertEqual(sig, {
+            "present": True,
+            "path": "CONTRIBUTING.md",
+            "ai_policy": "not_mentioned",
+            "evidence": None,
+        })
+        self.assertEqual(result["near_fail"], [])
+
+    def test_contributing_absent_shape(self):
+        routes = _base_routes()
+        routes.pop("/repos/o/r/contents/CONTRIBUTING.md")
+        result, _ = _scan(routes)
+        self.assertEqual(result["signals"]["contributing"], {
+            "present": False,
+            "path": None,
+            "ai_policy": None,
+            "evidence": None,
+        })
+        self.assertEqual(result["fuzziness"]["observed"], 8)
+
+    def test_prohibited_does_not_waive_agent_guidance(self):
+        routes = _base_routes(**{
+            "/repos/o/r/contents/CONTRIBUTING.md": _contributing_payload(
+                "AI-generated submissions are not permitted.\n"
+            ),
+        })
+        routes.pop("/repos/o/r/contents/AGENTS.md")
+        result, _ = _scan(routes)
+        entries = {nf["reason"]: nf for nf in result["near_fail"]}
+        self.assertIn("no_agent_guidance", entries)
+        self.assertIn("ai_contributions_prohibited", entries)
+        self.assertFalse(entries["no_agent_guidance"]["waived"])
+        self.assertFalse(entries["ai_contributions_prohibited"]["waived"])
+        self.assertEqual(result["band"], "reject")
+
+        result2, _ = _scan(routes, exceptions=["ai_contributions_prohibited"])
+        entries2 = {nf["reason"]: nf for nf in result2["near_fail"]}
+        self.assertTrue(entries2["ai_contributions_prohibited"]["waived"])
+        self.assertFalse(entries2["no_agent_guidance"]["waived"])
+        self.assertEqual(result2["band"], "reject")
+
+    def test_prohibition_false_positive_guard(self):
+        routes = _base_routes(**{
+            "/repos/o/r/contents/CONTRIBUTING.md": _contributing_payload(
+                "Maintainers review email; see MAINTAINERS for claims and repair policy.\n"
+                "We do not accept claims by email; maintainers review claims.\n"
+                "Claim repair work must be discussed with maintainers.\n"
+            ),
+        })
+        result, _ = _scan(routes)
+        sig = result["signals"]["contributing"]
+        self.assertEqual(sig["ai_policy"], "not_mentioned")
+        self.assertIsNone(sig["evidence"])
+        self.assertEqual(result["near_fail"], [])
+
+    def test_contributing_without_content_is_unclear(self):
+        routes = _base_routes(**{
+            "/repos/o/r/contents/CONTRIBUTING.md": {"name": "CONTRIBUTING.md", "type": "file"},
+        })
+        result, _ = _scan(routes)
+        sig = result["signals"]["contributing"]
+        self.assertEqual(sig, {
+            "present": True,
+            "path": "CONTRIBUTING.md",
+            "ai_policy": "unclear",
+            "evidence": None,
+        })
+        self.assertNotIn(
+            "ai_contributions_prohibited",
+            [nf["reason"] for nf in result["near_fail"]],
+        )
+        self.assertEqual(result["fuzziness"]["observed"], 8)
+
+    def test_contributing_under_docs_path_classified(self):
+        routes = _base_routes()
+        routes.pop("/repos/o/r/contents/CONTRIBUTING.md")
+        routes["/repos/o/r/contents/docs/CONTRIBUTING.md"] = _contributing_payload(
+            "Pull requests containing AI-generated code will be closed.\n"
+        )
+        result, gh = _scan(routes)
+        sig = result["signals"]["contributing"]
+        self.assertEqual(sig["path"], "docs/CONTRIBUTING.md")
+        self.assertEqual(sig["ai_policy"], "prohibited")
+        self.assertIn("ai_contributions_prohibited", [nf["reason"] for nf in result["near_fail"]])
+        self.assertTrue(any(c.endswith("/contents/docs/CONTRIBUTING.md") for c in gh.calls))
+
+    def test_contributing_fetch_error_is_unobserved(self):
+        routes = _base_routes(**{
+            "/repos/o/r/contents/CONTRIBUTING.md": scan.GitHubError(500, "boom"),
+        })
+        result, _ = _scan(routes)
+        self.assertIsNone(result["signals"]["contributing"]["present"])
+        self.assertIn("contributing", result["fuzziness"]["unknown"])
+
+    def test_own_repo_clears_ai_prohibition(self):
+        routes = {
+            "/repos/synergiator/r": _repo(owner={"login": "synergiator"}),
+            "/repos/synergiator/r/contents/AGENTS.md": {"name": "AGENTS.md", "type": "file"},
+            "/repos/synergiator/r/contents/CONTRIBUTING.md": _contributing_payload(
+                "AI-generated pull requests are not accepted.\n"
+            ),
+            "/repos/synergiator/r/pulls": [_pr()],
+            "/repos/synergiator/r/issues": [],
+            "/repos/synergiator/r/releases": [],
+        }
+        result, _ = _scan(routes, url="https://github.com/synergiator/r")
+        self.assertEqual(result["signals"]["contributing"]["ai_policy"], "prohibited")
+        self.assertEqual(result["band"], "own_repo")
+        self.assertEqual(result["near_fail"], [])
+
+    def test_new_exception_code_accepted_and_echoed(self):
+        result, _ = _scan(exceptions=["ai_contributions_prohibited"])
+        self.assertEqual(result["exceptions_applied"], ["ai_contributions_prohibited"])
+        self.assertEqual(result["near_fail"], [])
+        with self.assertRaises(ValueError):
+            _scan(exceptions=["made_up_reason"])
 
 
 if __name__ == "__main__":

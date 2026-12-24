@@ -36,6 +36,25 @@ token, 5 without). Returns the response contract from the design spec: `band`
 (`likely | borderline | reject | own_repo`), `fuzziness`, `near_fail`, `exceptions_applied`,
 `signals`.
 
+The `contributing` signal records CONTRIBUTING discovery plus a heuristic AI-contribution
+policy read from the first 64 KiB of the first matching CONTRIBUTING file:
+
+```json
+{"present": true, "path": "CONTRIBUTING.md", "ai_policy": "prohibited", "evidence": "We do not accept AI-generated pull requests."}
+```
+
+`ai_policy` is one of `prohibited | permitted | not_mentioned | unclear` (`evidence` is the
+trimmed matched line/sentence, at most 240 chars, or `null`; when no CONTRIBUTING file exists
+the signal is `{"present": false, "path": null, "ai_policy": null, "evidence": null}` and on a
+fetch error `present` is `null`).
+
+Near-fail reason codes: `no_agent_guidance`, `license_nonfree`, `ai_contributions_prohibited`,
+`archived`, `has_issues_false`, `no_outside_merges_90d`. An explicit prohibition in CONTRIBUTING
+adds `ai_contributions_prohibited` (with the quoted evidence), waivable via
+`"exceptions": ["ai_contributions_prohibited"]`; `permitted`/`not_mentioned`/`unclear` never
+produce a near-fail and never waive `no_agent_guidance`. `own_repo` clears all near-fail
+entries.
+
 ```sh
 python - <<'PY'
 import json, urllib.request

@@ -24,7 +24,7 @@ Indexing is enabled by default, but an absent adapter is reported rather than si
 ## HTTP API
 Run `python -m claimability.api` (or build the included `Dockerfile`) to serve:
 - `GET /health` — liveness `{"ok": true}`.
-- `POST /scan` — synchronous lightweight GitHub-API scan for `{"url": "..."}` or batch `{"urls": [...]}`.
+- `POST /scan` — synchronous lightweight GitHub-API scan for `{"url": "..."}` or batch `{"urls": [...]}`. The `contributing` signal also classifies any explicit AI-contribution policy in CONTRIBUTING (`prohibited | permitted | not_mentioned | unclear` with quoted evidence); an explicit prohibition raises the waivable `ai_contributions_prohibited` near-fail.
 - `POST /screen` — enqueue a full screen CLI run; returns `{"id": ..., "status": "queued"}`.
 - `GET /screen/{id}` — job status (`queued|running|done|failed`) and report when done.
 

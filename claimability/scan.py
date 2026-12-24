@@ -22,6 +22,7 @@ BANDS = ("likely", "borderline", "reject", "own_repo")
 REASON_CODES = (
     "no_agent_guidance",
     "license_nonfree",
+    "ai_contributions_prohibited",
     "archived",
     "has_issues_false",
     "no_outside_merges_90d",
@@ -99,6 +100,35 @@ FREE_HEADER_KEYWORDS = (
 INSIDER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 PR_SAMPLE_SIZE = 50
 WINDOW_DAYS = 90
+
+CONTRIBUTING_MAX_BYTES = 64 * 1024
+POLICY_EVIDENCE_MAX_CHARS = 240
+POLICY_PROXIMITY_CHARS = 80
+
+_AI_TERM_RE = re.compile(
+    r"(?i)(?:"
+    r"\bai\b|\bai[-\s]+generated\b|\bai[-\s]+assisted\b|"
+    r"\bllms?\b|\bchatgpt\b|\bcopilot\b|"
+    r"\bgenerated\s+code\b|\bmachine[-\s]+generated\b|\blarge\s+language\s+models?\b"
+    r")"
+)
+
+_PROHIBITION_RE = re.compile(
+    r"(?i)(?:"
+    r"\bnot\s+accept|\bdo\s+not\s+accept|"
+    r"\bnot\s+allowed\b|\bnot\s+permitted\b|"
+    r"\bprohibit\w*\b|\bbanned\b|\bban\b|"
+    r"\bwill\s+be\s+closed\b|\bwill\s+(?:be\s+)?reject\w*\b|\brejected\b|"
+    r"\bno\s+ai\b|\bdisallow\w*\b|\bforbidden\b|\bmust\s+not\b"
+    r")"
+)
+
+_PERMISSION_RE = re.compile(
+    r"(?i)(?:"
+    r"\bwelcome\w*\b|\ballowed\b|\bpermitted\b|\bencouraged\b|"
+    r"\baccepted\b|\bacceptable\b|\bok\b|\bokay\b|\bfine\b(?!-?tun)"
+    r")"
+)
 
 
 class GitHubError(Exception):
@@ -227,6 +257,78 @@ def _classify_license_header(text):
     return None, False, header_line
 
 
+def _classify_sentence(sentence):
+    """Return (kind, evidence) for one sentence; kind is prohibited/permitted/None."""
+    term_matches = list(_AI_TERM_RE.finditer(sentence))
+    if not term_matches:
+        return None, None
+    found = {}
+    for kind, pattern in (("prohibited", _PROHIBITION_RE), ("permitted", _PERMISSION_RE)):
+        for term in term_matches:
+            for match in pattern.finditer(sentence):
+                proximity = min(
+                    abs(match.start() - term.end()),
+                    abs(term.start() - match.end()),
+                )
+                if proximity <= POLICY_PROXIMITY_CHARS:
+                    evidence = " ".join(sentence.split())
+                    if len(evidence) > POLICY_EVIDENCE_MAX_CHARS:
+                        evidence = evidence[:POLICY_EVIDENCE_MAX_CHARS].rstrip()
+                    found[kind] = evidence
+                    break
+            if kind in found:
+                break
+    for kind in ("prohibited", "permitted"):
+        if kind in found:
+            return kind, found[kind]
+    return None, None
+
+
+def classify_contributing_ai_policy(text):
+    """Classify CONTRIBUTING text into (ai_policy, evidence).
+
+    ai_policy is one of 'prohibited', 'permitted', 'not_mentioned', 'unclear'.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return "unclear", None
+    prohibited = None
+    permitted = None
+    for line in text.splitlines():
+        normalized = " ".join(line.split())
+        if not normalized:
+            continue
+        line_has_prohibition = False
+        for sentence in re.split(r"(?<=[.!?])\s+", normalized):
+            kind, evidence = _classify_sentence(sentence)
+            if kind == "prohibited" and prohibited is None:
+                prohibited = evidence
+                line_has_prohibition = True
+            elif kind == "permitted" and permitted is None:
+                permitted = evidence
+        if line_has_prohibition:
+            # Prohibition wins over any permission phrase on the same line.
+            return "prohibited", prohibited
+    if prohibited is not None:
+        return "prohibited", prohibited
+    if permitted is not None:
+        return "permitted", permitted
+    return "not_mentioned", None
+
+
+def _decode_contributing_text(payload):
+    """Return decoded first 64 KiB of payload content, or None if unavailable."""
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("content")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        decoded = base64.b64decode(raw)
+    except Exception:
+        return None
+    return decoded[:CONTRIBUTING_MAX_BYTES].decode("utf-8", "replace")
+
+
 def _fetch_contents_file(owner, repo, path, github_get, token):
     """Return (status, payload): status in {'present','missing','error'}."""
     try:
@@ -334,23 +436,45 @@ def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exception
 
     # --- contributing ----------------------------------------------------
     contrib_path = None
+    contrib_payload = None
     contrib_error = False
     for candidate in CONTRIBUTING_CANDIDATES:
-        status, _ = _fetch_contents_file(owner, repo, candidate, github_get, token)
+        status, payload = _fetch_contents_file(owner, repo, candidate, github_get, token)
         if status == "present":
             contrib_path = candidate
+            contrib_payload = payload
             break
         if status == "error":
             contrib_error = True
             break
     if contrib_path is not None:
-        signals["contributing"] = {"present": True}
+        text = _decode_contributing_text(contrib_payload)
+        if text is None:
+            ai_policy, evidence = "unclear", None
+        else:
+            ai_policy, evidence = classify_contributing_ai_policy(text)
+        signals["contributing"] = {
+            "present": True,
+            "path": contrib_path,
+            "ai_policy": ai_policy,
+            "evidence": evidence,
+        }
         observed["contributing"] = True
     elif contrib_error:
-        signals["contributing"] = {"present": None}
+        signals["contributing"] = {
+            "present": None,
+            "path": None,
+            "ai_policy": None,
+            "evidence": None,
+        }
         observed["contributing"] = False
     else:
-        signals["contributing"] = {"present": False}
+        signals["contributing"] = {
+            "present": False,
+            "path": None,
+            "ai_policy": None,
+            "evidence": None,
+        }
         observed["contributing"] = True
 
     # --- has_issues / archived -------------------------------------------
@@ -506,6 +630,13 @@ def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exception
         elif lic["file_header"]:
             parts.append(f"LICENSE header={lic['file_header']}")
         add("license_nonfree", "; ".join(parts))
+
+    contrib = signals["contributing"]
+    if contrib["present"] is True and contrib.get("ai_policy") == "prohibited":
+        add(
+            "ai_contributions_prohibited",
+            contrib.get("evidence") or "CONTRIBUTING prohibits AI contributions",
+        )
 
     if signals["archived"]["value"] is True:
         add("archived", "repository is archived")
