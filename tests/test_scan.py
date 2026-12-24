@@ -506,6 +506,39 @@ class ContributingAiPolicyTests(unittest.TestCase):
         self.assertEqual(policy, "prohibited")
         self.assertIn("not accepted", evidence)
 
+    def test_openbao_style_prohibition_with_permission_line_is_prohibited(self):
+        text = (
+            "> Disable all generative AI agents while working on OpenBao!\n"
+            "(This includes GitHub Copilot, Cursor, Claude Code, and others.)\n"
+            "\n"
+            "Please do not submit such pull-requests to this project. Thanks!\n"
+            "Please do not use generative AI to create issues against OpenBao.\n"
+            "Issues which are very clearly AI generated may be closed and/or locked.\n"
+            "\n"
+            "> Use of AI in other capacity (search, discussion, &c) remains fine.\n"
+        )
+        policy, evidence = classify_contributing_ai_policy(text)
+        self.assertEqual(policy, "prohibited")
+        self.assertIn("Disable all generative AI agents", evidence)
+
+    def test_disable_generative_ai_agents_is_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "Disable all generative AI agents while working on this repository.\n"
+        )
+        self.assertEqual(policy, "prohibited")
+
+    def test_llm_provider_issue_accepted_by_exception_is_not_permitted(self):
+        policy, _ = classify_contributing_ai_policy(
+            "Issues opened for custom LLM providers will only occasionally be accepted by exception.\n"
+        )
+        self.assertEqual(policy, "not_mentioned")
+
+    def test_not_acceptable_is_not_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "AI-generated pull requests with tests are acceptable.\n"
+        )
+        self.assertEqual(policy, "permitted")
+
     def test_classifier_evidence_trimmed_to_240_chars(self):
         long = "x" * 300 + " AI-generated pull requests will be closed.\n"
         policy, evidence = classify_contributing_ai_policy(long)

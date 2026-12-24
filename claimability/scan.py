@@ -115,13 +115,25 @@ _AI_TERM_RE = re.compile(
 
 _PROHIBITION_RE = re.compile(
     r"(?i)(?:"
-    r"\bnot\s+accept|\bdo\s+not\s+accept|"
+    r"\bnot\s+(?:accepted|accept)\b|\bdo\s+not\s+accept\b|"
+    r"\bdo\s+not\s+(?:use|submit|accept|create)\b|"
+    r"\bdon'?t\s+(?:use|submit|accept)\b|"
+    r"\bno\s+longer\s+accept(?:ed|s|ing)?\b|"
+    r"\bdisabl\w*\b|"
     r"\bnot\s+allowed\b|\bnot\s+permitted\b|"
     r"\bprohibit\w*\b|\bbanned\b|\bban\b|"
-    r"\bwill\s+be\s+closed\b|\bwill\s+(?:be\s+)?reject\w*\b|\brejected\b|"
+    r"\bmay\s+be\s+closed\b|"
+    r"\bwill\s+be\s+(?:closed|rejected|locked)\b|"
+    r"\bwill\s+(?:be\s+)?reject\w*\b|\brejected\b|"
     r"\bno\s+ai\b|\bdisallow\w*\b|\bforbidden\b|\bmust\s+not\b"
     r")"
 )
+
+# Permission matches that are really exceptions to acceptance, e.g.
+# "accepted by exception" or "only occasionally accepted".
+_PERMISSION_EXCEPTION_BEFORE_RE = re.compile(r"(?i)occasionally\s+(?:\w+\s+){0,3}$")
+_PERMISSION_EXCEPTION_AFTER_RE = re.compile(r"(?i)^\s*(?:\w+\s+){0,3}by\s+exception\b")
+_PERMISSION_NEGATION_BEFORE_RE = re.compile(r"(?i)\bnot\s+(?:be\s+)?$")
 
 _PERMISSION_RE = re.compile(
     r"(?i)(?:"
@@ -257,6 +269,17 @@ def _classify_license_header(text):
     return None, False, header_line
 
 
+def _is_exception_permission(sentence, match):
+    """True if a permission word is qualified as a rare exception or negated."""
+    before = sentence[:match.start()]
+    after = sentence[match.end():]
+    return bool(
+        _PERMISSION_EXCEPTION_BEFORE_RE.search(before)
+        or _PERMISSION_EXCEPTION_AFTER_RE.search(after)
+        or _PERMISSION_NEGATION_BEFORE_RE.search(before)
+    )
+
+
 def _classify_sentence(sentence):
     """Return (kind, evidence) for one sentence; kind is prohibited/permitted/None."""
     term_matches = list(_AI_TERM_RE.finditer(sentence))
@@ -266,6 +289,8 @@ def _classify_sentence(sentence):
     for kind, pattern in (("prohibited", _PROHIBITION_RE), ("permitted", _PERMISSION_RE)):
         for term in term_matches:
             for match in pattern.finditer(sentence):
+                if kind == "permitted" and _is_exception_permission(sentence, match):
+                    continue
                 proximity = min(
                     abs(match.start() - term.end()),
                     abs(term.start() - match.end()),
