@@ -65,7 +65,7 @@ class ScreenQueue:
         reuse_ttl: timedelta = REUSE_TTL,
     ):
         self.db_path = db_path
-        self.runner = runner
+        self.runner = runner or run_screen
         self.workers = max(1, int(workers))
         self.cache_dir = cache_dir or default_cache_dir()
         self.reuse_ttl = reuse_ttl

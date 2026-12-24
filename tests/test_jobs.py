@@ -1,11 +1,14 @@
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
-from claimability.jobs import ScreenQueue
+from claimability.jobs import ScreenQueue, run_screen
 
 
 def _wait(queue, job_id, statuses=("done", "failed"), timeout=5.0):
@@ -167,6 +170,10 @@ class ScreenQueueTests(unittest.TestCase):
         self.assertTrue(all(j["status"] == "done" for j in jobs))
         self.assertEqual(sorted(seen), ["https://github.com/o/r0", "https://github.com/o/r1"])
 
+    def test_explicit_runner_none_uses_default(self):
+        queue = ScreenQueue(self.db_path, runner=None)
+        self.assertIs(queue.runner, run_screen)
+
     def test_result_persisted_as_json(self):
         queue = ScreenQueue(self.db_path, runner=lambda url: {"nested": [1, 2], "url": url})
         job_id = queue.enqueue("https://github.com/o/r")
@@ -181,6 +188,68 @@ class ScreenQueueTests(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(json.loads(raw), {"nested": [1, 2], "url": "https://github.com/o/r"})
+
+
+class RunScreenTests(unittest.TestCase):
+    def test_argv_and_json_result(self):
+        proc = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=json.dumps({"status": "ok"}), stderr=""
+        )
+        with mock.patch("claimability.jobs.subprocess.run", return_value=proc) as run:
+            result = run_screen("https://github.com/o/r", cache_dir="/tmp/cache-x")
+        self.assertEqual(result, {"status": "ok"})
+        cmd = run.call_args.args[0]
+        self.assertEqual(
+            cmd,
+            [sys.executable, "-m", "claimability", "https://github.com/o/r",
+             "--no-index", "--cache", "/tmp/cache-x"],
+        )
+        self.assertEqual(run.call_args.kwargs["timeout"], 300)
+        self.assertEqual(run.call_args.kwargs["env"], os.environ)
+
+    def test_nonzero_returncode_raises_with_stderr(self):
+        proc = subprocess.CompletedProcess(
+            args=[], returncode=2, stdout="", stderr="fatal: repository not found"
+        )
+        with mock.patch("claimability.jobs.subprocess.run", return_value=proc):
+            with self.assertRaises(RuntimeError) as ctx:
+                run_screen("https://github.com/o/private", cache_dir="/tmp/cache-x")
+        self.assertIn("repository not found", str(ctx.exception))
+        self.assertIn("2", str(ctx.exception))
+
+    def test_timeout_expired_maps_to_timeout_error(self):
+        with mock.patch(
+            "claimability.jobs.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd=["claimability"], timeout=300),
+        ):
+            with self.assertRaises(TimeoutError) as ctx:
+                run_screen("https://github.com/o/slow", cache_dir="/tmp/cache-x")
+        self.assertIn("timed out", str(ctx.exception))
+
+    def test_invalid_json_raises(self):
+        proc = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="not json", stderr=""
+        )
+        with mock.patch("claimability.jobs.subprocess.run", return_value=proc):
+            with self.assertRaises(RuntimeError) as ctx:
+                run_screen("https://github.com/o/r", cache_dir="/tmp/cache-x")
+        self.assertIn("invalid JSON", str(ctx.exception))
+
+    def test_default_runner_failure_recorded_on_job(self):
+        with mock.patch(
+            "claimability.jobs.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd=["claimability"], timeout=300),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                queue = ScreenQueue(os.path.join(tmp, "jobs.sqlite3"))
+                job_id = queue.enqueue("https://github.com/o/slow")
+                queue.start()
+                try:
+                    job = _wait(queue, job_id)
+                finally:
+                    queue.stop()
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("timed out", job["error"])
 
 
 if __name__ == "__main__":
