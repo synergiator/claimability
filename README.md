@@ -1,5 +1,5 @@
-# Synergiator Claimability Agent v0.5
-A Python 3.12, standard-library-first repository screening scaffold. It estimates the feasibility of sustained, verifiable upstream engineering contributions using 52 weighted criteria (1,000 points). Default screening consumes no LLM tokens.
+# Synergiator Claimability Agent v0.6
+A Python 3.12, standard-library-first repository screening scaffold. It estimates the feasibility of sustained, verifiable upstream engineering contributions using 50 weighted criteria (1,000 points). Default screening consumes no LLM tokens.
 
 ## Quick start
 Run from the extracted directory with Python and Git installed:
