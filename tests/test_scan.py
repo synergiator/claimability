@@ -204,6 +204,52 @@ class LicenseTests(unittest.TestCase):
                 self.assertNotIn("license_nonfree", [nf["reason"] for nf in result["near_fail"]])
                 self.assertEqual(result["band"], "borderline")
 
+    def test_mpl_2_0_spdx_is_free_but_review(self):
+        routes = _base_routes(**{"/repos/o/r": _repo(license={"spdx_id": "MPL-2.0"})})
+        result, _ = _scan(routes)
+        lic = result["signals"]["license"]
+        self.assertTrue(lic["free_class"])
+        self.assertTrue(lic["free_but_review"])
+        self.assertNotIn("license_nonfree", [nf["reason"] for nf in result["near_fail"]])
+
+    def test_non_rate_limit_github_error_maps_to_github_error(self):
+        import io
+        import urllib.error
+
+        err = urllib.error.HTTPError("https://api.github.com/x", 500, "server error",
+                                     {"X-RateLimit-Remaining": "50"}, io.BytesIO(b"{}"))
+        orig = scan.urllib.request.urlopen
+
+        def fake_urlopen(req, timeout=15):
+            raise err
+
+        scan.urllib.request.urlopen = fake_urlopen
+        try:
+            with self.assertRaises(scan.GitHubError) as ctx:
+                scan.github_get("/repos/o/r", None)
+            self.assertEqual(ctx.exception.status, 500)
+        finally:
+            scan.urllib.request.urlopen = orig
+
+    def test_429_without_remaining_header_raises_rate_limit(self):
+        import io
+        import urllib.error
+
+        err = urllib.error.HTTPError("https://api.github.com/x", 429, "too many",
+                                     {"X-RateLimit-Reset": "1790000123"}, io.BytesIO(b"{}"))
+        orig = scan.urllib.request.urlopen
+
+        def fake_urlopen(req, timeout=15):
+            raise err
+
+        scan.urllib.request.urlopen = fake_urlopen
+        try:
+            with self.assertRaises(RateLimitError) as ctx:
+                scan.github_get("/repos/o/r", None)
+            self.assertEqual(ctx.exception.reset_at, 1790000123)
+        finally:
+            scan.urllib.request.urlopen = orig
+
     def test_allowlist_spdx_does_not_fetch_license(self):
         result, gh = _scan()
         self.assertFalse(any(c.endswith("/license") for c in gh.calls))
@@ -291,6 +337,7 @@ class OwnRepoTests(unittest.TestCase):
         }
         result, _ = _scan(routes, url="https://github.com/synergiator/claimability")
         self.assertEqual(result["band"], "own_repo")
+        self.assertEqual(result["near_fail"], [])
         self.assertNotIn("no_outside_merges_90d", [nf["reason"] for nf in result["near_fail"]])
 
 
@@ -343,7 +390,39 @@ class LicenseUnknownTests(unittest.TestCase):
         lic = result["signals"]["license"]
         self.assertIsNone(lic["free_class"])
         self.assertIn("license", result["fuzziness"]["unknown"])
-        self.assertNotIn("license_nonfree", [nf["reason"] for nf in result["near_fail"]])
+        entries = {nf["reason"]: nf for nf in result["near_fail"]}
+        self.assertIn("license_nonfree", entries)
+        self.assertIn("unreadable", entries["license_nonfree"]["evidence"])
+        self.assertEqual(result["band"], "reject")
+
+    def test_unknown_license_header_text_triggers_nonfree(self):
+        routes = _base_routes(**{
+            "/repos/o/r": _repo(license={"spdx_id": "NOASSERTION"}),
+            "/repos/o/r/contents/LICENSE": {
+                "type": "file",
+                "content": base64.b64encode(b"Custom terms with no recognizable license grant\n").decode(),
+                "license": {"spdx_id": "NOASSERTION"},
+            },
+        })
+        result, _ = _scan(routes)
+        lic = result["signals"]["license"]
+        self.assertIsNone(lic["free_class"])
+        self.assertIn("license", result["fuzziness"]["unknown"])
+        entries = {nf["reason"]: nf for nf in result["near_fail"]}
+        self.assertIn("license_nonfree", entries)
+        self.assertIn("unknown/unrecognized", entries["license_nonfree"]["evidence"])
+
+    def test_cc_by_nc_header_not_free(self):
+        routes = _base_routes(**{
+            "/repos/o/r": _repo(license={"spdx_id": "NOASSERTION"}),
+            "/repos/o/r/contents/LICENSE": {
+                "type": "file",
+                "content": base64.b64encode(b"Creative Commons Attribution-NonCommercial 4.0\n").decode(),
+                "license": {"spdx_id": "NOASSERTION"},
+            },
+        })
+        result, _ = _scan(routes)
+        self.assertIs(result["signals"]["license"]["free_class"], None)
 
 
 class FuzzinessTests(unittest.TestCase):
@@ -381,7 +460,7 @@ class FuzzinessTests(unittest.TestCase):
         self.assertEqual(fz["level"], "medium")
         self.assertEqual(result["band"], "borderline")
 
-    def test_fewer_than_six_observed_is_high(self):
+    def test_six_observed_is_medium_and_five_is_high(self):
         result, _ = _scan(self._routes_with_low_sample(12, unknown_releases=True, unknown_bugs=True))
         fz = result["fuzziness"]
         self.assertEqual(fz["observed"], 6)

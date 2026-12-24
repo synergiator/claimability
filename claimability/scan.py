@@ -92,7 +92,6 @@ FREE_HEADER_KEYWORDS = (
     ("this is free and unencumbered software released into the public domain", "permissive"),
     ("the unlicense", "permissive"),
     ("cc0", "permissive"),
-    ("creative commons", "permissive"),
     ("zlib", "permissive"),
     ("isc license", "permissive"),
 )
@@ -198,10 +197,12 @@ def _resolve_now(now):
 
 
 def _classify_spdx(spdx):
+    if spdx:
+        upper = spdx.upper()
+        if "GPL" in upper or upper.startswith("MPL-"):
+            return True, True
     if spdx in FREE_ALLOWLIST:
         return True, False
-    if spdx and "GPL" in spdx.upper():
-        return True, True
     return None, False
 
 
@@ -223,7 +224,7 @@ def _classify_license_header(text):
     for keyword, kind in FREE_HEADER_KEYWORDS:
         if keyword in lowered:
             return True, kind == "review", header_line
-    return False, False, header_line
+    return None, False, header_line
 
 
 def _fetch_contents_file(owner, repo, path, github_get, token):
@@ -297,8 +298,8 @@ def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exception
             if text:
                 free_class, free_but_review, file_header = _classify_license_header(text)
             else:
-                free_class, free_but_review = False, False
-            if not free_class:
+                free_class, free_but_review = None, False
+            if free_class is not True:
                 inner = payload.get("license")
                 inner_spdx = inner.get("spdx_id") if isinstance(inner, dict) else None
                 if inner_spdx:
@@ -308,7 +309,7 @@ def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exception
         elif status == "missing":
             free_class, free_but_review = False, False
         else:
-            # LICENSE could not be read: license is unknown, not asserted nonfree.
+            # LICENSE could not be read: unknown, which still triggers license_nonfree.
             free_class = None
             free_but_review = False
     signals["license"] = {
@@ -495,9 +496,14 @@ def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exception
         add("no_agent_guidance", "agent guidance presence could not be determined")
 
     lic = signals["license"]
-    if lic["free_class"] is False:
+    if lic["free_class"] is not True:
         parts = [f"spdx={lic['spdx']}"]
-        if lic["file_header"]:
+        if lic["free_class"] is None:
+            if lic["file_header"]:
+                parts.append(f"LICENSE header unknown/unrecognized: {lic['file_header']}")
+            else:
+                parts.append("license unknown/unreadable (LICENSE file not verifiable)")
+        elif lic["file_header"]:
             parts.append(f"LICENSE header={lic['file_header']}")
         add("license_nonfree", "; ".join(parts))
 
@@ -544,6 +550,7 @@ def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exception
     # --- band ------------------------------------------------------------
     if owner == OWNER:
         band = "own_repo"
+        near_fail = []
     elif any(not entry["waived"] for entry in near_fail):
         band = "reject"
     elif level != "low":
