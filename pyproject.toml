@@ -13,6 +13,7 @@ dependencies = []
 
 [project.scripts]
 claimability = "claimability.__main__:main"
+claimability-api = "claimability.api:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["claimability"]
