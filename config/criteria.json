@@ -1,0 +1,302 @@
+[
+  {
+    "id": "A01",
+    "group": "accessibility",
+    "name": "External PR acceptance",
+    "weight": 45
+  },
+  {
+    "id": "A02",
+    "group": "accessibility",
+    "name": "First response time",
+    "weight": 30
+  },
+  {
+    "id": "A03",
+    "group": "accessibility",
+    "name": "Merge duration",
+    "weight": 25
+  },
+  {
+    "id": "A04",
+    "group": "accessibility",
+    "name": "First-time acceptance",
+    "weight": 25
+  },
+  {
+    "id": "A05",
+    "group": "accessibility",
+    "name": "AI policy",
+    "weight": 30
+  },
+  {
+    "id": "A06",
+    "group": "accessibility",
+    "name": "Maintainer distribution",
+    "weight": 20
+  },
+  {
+    "id": "A07",
+    "group": "accessibility",
+    "name": "Contribution guidelines",
+    "weight": 15
+  },
+  {
+    "id": "A08",
+    "group": "accessibility",
+    "name": "Prior relationships",
+    "weight": 10
+  },
+  {
+    "id": "B01",
+    "group": "opportunities",
+    "name": "Actionable bugs",
+    "weight": 35
+  },
+  {
+    "id": "B02",
+    "group": "opportunities",
+    "name": "Reproducible defects",
+    "weight": 30
+  },
+  {
+    "id": "B03",
+    "group": "opportunities",
+    "name": "Test gaps",
+    "weight": 30
+  },
+  {
+    "id": "B04",
+    "group": "opportunities",
+    "name": "Stalled PRs",
+    "weight": 25
+  },
+  {
+    "id": "B05",
+    "group": "opportunities",
+    "name": "CI instability",
+    "weight": 25
+  },
+  {
+    "id": "B06",
+    "group": "opportunities",
+    "name": "Recurring defects",
+    "weight": 20
+  },
+  {
+    "id": "B07",
+    "group": "opportunities",
+    "name": "Feature demand",
+    "weight": 15
+  },
+  {
+    "id": "C01",
+    "group": "verification",
+    "name": "Reproducible build",
+    "weight": 25
+  },
+  {
+    "id": "C02",
+    "group": "verification",
+    "name": "Automated tests",
+    "weight": 25
+  },
+  {
+    "id": "C03",
+    "group": "verification",
+    "name": "Base fail patch pass",
+    "weight": 30
+  },
+  {
+    "id": "C04",
+    "group": "verification",
+    "name": "Mutation testing",
+    "weight": 20
+  },
+  {
+    "id": "C05",
+    "group": "verification",
+    "name": "Integration tests",
+    "weight": 20
+  },
+  {
+    "id": "C06",
+    "group": "verification",
+    "name": "Public CI evidence",
+    "weight": 20
+  },
+  {
+    "id": "C07",
+    "group": "verification",
+    "name": "Provenance",
+    "weight": 20
+  },
+  {
+    "id": "D01",
+    "group": "agentic",
+    "name": "Modularity",
+    "weight": 25
+  },
+  {
+    "id": "D02",
+    "group": "agentic",
+    "name": "Independent tests",
+    "weight": 25
+  },
+  {
+    "id": "D03",
+    "group": "agentic",
+    "name": "Parallel opportunities",
+    "weight": 25
+  },
+  {
+    "id": "D04",
+    "group": "agentic",
+    "name": "Machine readable contracts",
+    "weight": 15
+  },
+  {
+    "id": "D05",
+    "group": "agentic",
+    "name": "Reference patterns",
+    "weight": 20
+  },
+  {
+    "id": "D06",
+    "group": "agentic",
+    "name": "Open infrastructure",
+    "weight": 15
+  },
+  {
+    "id": "D07",
+    "group": "agentic",
+    "name": "Navigability",
+    "weight": 15
+  },
+  {
+    "id": "E01",
+    "group": "strategy",
+    "name": "Verification alignment",
+    "weight": 30
+  },
+  {
+    "id": "E02",
+    "group": "strategy",
+    "name": "Reusable capabilities",
+    "weight": 25
+  },
+  {
+    "id": "E03",
+    "group": "strategy",
+    "name": "Tool integration",
+    "weight": 20
+  },
+  {
+    "id": "E04",
+    "group": "strategy",
+    "name": "Ecosystem alignment",
+    "weight": 15
+  },
+  {
+    "id": "E05",
+    "group": "strategy",
+    "name": "Domain expertise",
+    "weight": 10
+  },
+  {
+    "id": "F01",
+    "group": "impact",
+    "name": "Downstream relevance",
+    "weight": 20
+  },
+  {
+    "id": "F02",
+    "group": "impact",
+    "name": "Substantive contributions",
+    "weight": 20
+  },
+  {
+    "id": "F03",
+    "group": "impact",
+    "name": "Public attribution",
+    "weight": 15
+  },
+  {
+    "id": "F04",
+    "group": "impact",
+    "name": "Relationships",
+    "weight": 15
+  },
+  {
+    "id": "F05",
+    "group": "impact",
+    "name": "Research potential",
+    "weight": 10
+  },
+  {
+    "id": "F06",
+    "group": "impact",
+    "name": "Sponsorship",
+    "weight": 10
+  },
+  {
+    "id": "G01",
+    "group": "economics",
+    "name": "Inference cost",
+    "weight": 20
+  },
+  {
+    "id": "G02",
+    "group": "economics",
+    "name": "Test cost",
+    "weight": 20
+  },
+  {
+    "id": "G03",
+    "group": "economics",
+    "name": "Setup effort",
+    "weight": 15
+  },
+  {
+    "id": "G04",
+    "group": "economics",
+    "name": "Cache reuse",
+    "weight": 15
+  },
+  {
+    "id": "G05",
+    "group": "economics",
+    "name": "Human effort",
+    "weight": 10
+  },
+  {
+    "id": "H01",
+    "group": "sustainability",
+    "name": "Recent activity",
+    "weight": 15
+  },
+  {
+    "id": "H02",
+    "group": "sustainability",
+    "name": "Releases",
+    "weight": 10
+  },
+  {
+    "id": "H03",
+    "group": "sustainability",
+    "name": "Contributor diversity",
+    "weight": 10
+  },
+  {
+    "id": "H04",
+    "group": "sustainability",
+    "name": "Governance",
+    "weight": 10
+  },
+  {
+    "id": "H05",
+    "group": "sustainability",
+    "name": "Licence clarity",
+    "weight": 5
+  }
+]

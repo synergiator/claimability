@@ -1,0 +1,44 @@
+{
+  "synthetic_controls": {
+    "sparse": {
+      "score": 11.625,
+      "verified_score": 0,
+      "estimated_score": 750.0,
+      "lower": 11.625,
+      "upper": 997.375,
+      "coverage": 0.03,
+      "confidence": 0.01425,
+      "status": "unresolved",
+      "gate_status": "unverified",
+      "llm_calls": 0,
+      "metadata_errors": {}
+    },
+    "file_presence": {
+      "score": 30.0,
+      "verified_score": 0,
+      "estimated_score": 555.556,
+      "lower": 30.0,
+      "upper": 979.0,
+      "coverage": 0.135,
+      "confidence": 0.051,
+      "status": "unresolved",
+      "gate_status": "unverified",
+      "llm_calls": 0,
+      "metadata_errors": {}
+    },
+    "archived": {
+      "score": 30.0,
+      "verified_score": 0,
+      "estimated_score": 555.556,
+      "lower": 30.0,
+      "upper": 979.0,
+      "coverage": 0.135,
+      "confidence": 0.051,
+      "status": "rejected",
+      "gate_status": "failed",
+      "llm_calls": 0,
+      "metadata_errors": {}
+    }
+  },
+  "live": {}
+}

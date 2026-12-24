@@ -1,0 +1,35 @@
+{
+  "synthetic_controls": {
+    "sparse": {
+      "score": 507.5,
+      "lower": 22.5,
+      "upper": 992.5,
+      "coverage": 0.03,
+      "status": "unresolved",
+      "gate_status": "unverified",
+      "llm_calls": 0,
+      "metadata_errors": {}
+    },
+    "file_presence": {
+      "score": 507.5,
+      "lower": 75.0,
+      "upper": 940.0,
+      "coverage": 0.135,
+      "status": "unresolved",
+      "gate_status": "unverified",
+      "llm_calls": 0,
+      "metadata_errors": {}
+    },
+    "archived": {
+      "score": 507.5,
+      "lower": 75.0,
+      "upper": 940.0,
+      "coverage": 0.135,
+      "status": "rejected",
+      "gate_status": "failed",
+      "llm_calls": 0,
+      "metadata_errors": {}
+    }
+  },
+  "live": {}
+}
