@@ -9,6 +9,7 @@ import json
 import re
 import statistics
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -419,6 +420,49 @@ def _find_root_file(owner, repo, candidates, github_get, token):
     return None, had_error
 
 
+def _fetch_tree_paths(owner, repo, branch, github_get, token):
+    """Return a lower-cased set of every path in the default-branch tree.
+
+    Returns None when the tree cannot be used (no branch, request error,
+    malformed payload, or truncated listing), signalling callers to fall
+    back to per-candidate probing.
+    """
+    if not isinstance(branch, str) or not branch:
+        return None
+    quoted = urllib.parse.quote(branch, safe="")
+    try:
+        payload, _ = github_get(
+            f"/repos/{owner}/{repo}/git/trees/{quoted}?recursive=1", token
+        )
+    except RateLimitError:
+        raise
+    except GitHubError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("truncated") is True:
+        return None
+    tree = payload.get("tree")
+    if not isinstance(tree, list):
+        return None
+    paths = set()
+    for entry in tree:
+        if not isinstance(entry, dict):
+            continue
+        path = entry.get("path")
+        if isinstance(path, str):
+            paths.add(path.lower())
+    return paths
+
+
+def _first_tree_candidate(candidates, tree_paths):
+    """Return the first candidate present in tree_paths, preserving its spelling."""
+    for candidate in candidates:
+        if candidate.lower() in tree_paths:
+            return candidate
+    return None
+
+
 def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exceptions=()):
     """Scan a GitHub repository via the API and return the lightweight response."""
     owner, repo = parse_repo_url(url)
@@ -479,8 +523,20 @@ def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exception
     }
     observed["license"] = free_class is not None
 
+    # Discover candidate files from one recursive tree listing; fall back to
+    # per-candidate /contents probes when the tree is unavailable or truncated.
+    tree_paths = _fetch_tree_paths(
+        owner, repo, repo_data.get("default_branch"), github_get, token
+    )
+
     # --- agent_guidance --------------------------------------------------
-    ag_path, ag_error = _find_root_file(owner, repo, AGENT_GUIDANCE_CANDIDATES, github_get, token)
+    if tree_paths is not None:
+        ag_path = _first_tree_candidate(AGENT_GUIDANCE_CANDIDATES, tree_paths)
+        ag_error = False
+    else:
+        ag_path, ag_error = _find_root_file(
+            owner, repo, AGENT_GUIDANCE_CANDIDATES, github_get, token
+        )
     if ag_path is not None:
         signals["agent_guidance"] = {"path": ag_path, "present": True}
         observed["agent_guidance"] = True
@@ -495,15 +551,27 @@ def scan_repo(url, github_get=github_get, *, token=None, now=datetime, exception
     contrib_path = None
     contrib_payload = None
     contrib_error = False
-    for candidate in CONTRIBUTING_CANDIDATES:
-        status, payload = _fetch_contents_file(owner, repo, candidate, github_get, token)
-        if status == "present":
-            contrib_path = candidate
-            contrib_payload = payload
-            break
-        if status == "error":
-            contrib_error = True
-            break
+    if tree_paths is not None:
+        candidate = _first_tree_candidate(CONTRIBUTING_CANDIDATES, tree_paths)
+        if candidate is not None:
+            status, payload = _fetch_contents_file(
+                owner, repo, candidate, github_get, token
+            )
+            if status == "present":
+                contrib_path = candidate
+                contrib_payload = payload
+            elif status == "error":
+                contrib_error = True
+    else:
+        for candidate in CONTRIBUTING_CANDIDATES:
+            status, payload = _fetch_contents_file(owner, repo, candidate, github_get, token)
+            if status == "present":
+                contrib_path = candidate
+                contrib_payload = payload
+                break
+            if status == "error":
+                contrib_error = True
+                break
     if contrib_path is not None:
         text = _decode_contributing_text(contrib_payload)
         if text is None:

@@ -36,6 +36,7 @@ def _repo(**overrides):
         "has_issues": True,
         "archived": False,
         "pushed_at": "2026-12-20T10:00:00Z",
+        "default_branch": "main",
     }
     data.update(overrides)
     return data
@@ -729,6 +730,94 @@ class ContributingAiPolicyTests(unittest.TestCase):
         self.assertEqual(result["near_fail"], [])
         with self.assertRaises(ValueError):
             _scan(exceptions=["made_up_reason"])
+
+
+class TreeDiscoveryTests(unittest.TestCase):
+    TREE_ROUTE = "/repos/o/r/git/trees/main"
+
+    def _tree(self, paths, truncated=False):
+        return {
+            "sha": "abc",
+            "truncated": truncated,
+            "tree": [{"path": p, "type": "blob"} for p in paths],
+        }
+
+    def test_tree_finds_agents_and_docs_contributing_without_probes(self):
+        routes = _base_routes(**{
+            self.TREE_ROUTE: self._tree(["README.md", "AGENTS.md", "docs/CONTRIBUTING.md"]),
+            "/repos/o/r/contents/docs/CONTRIBUTING.md": _contributing_payload(
+                "AI-assisted contributions are welcome.\n"
+            ),
+        })
+        # No /contents/AGENTS.md or root /contents/CONTRIBUTING.md routes exist.
+        result, gh = _scan(routes)
+        self.assertTrue(any("/git/trees/" in c for c in gh.calls))
+        self.assertEqual(result["signals"]["agent_guidance"], {"path": "AGENTS.md", "present": True})
+        sig = result["signals"]["contributing"]
+        self.assertEqual(sig["present"], True)
+        self.assertEqual(sig["path"], "docs/CONTRIBUTING.md")
+        self.assertEqual(sig["ai_policy"], "permitted")
+        contents_calls = [c for c in gh.calls if "/contents/" in c]
+        self.assertEqual(contents_calls, ["/repos/o/r/contents/docs/CONTRIBUTING.md"])
+        self.assertFalse(any(c.endswith("/contents/AGENTS.md") for c in gh.calls))
+        self.assertFalse(any(c.endswith("/contents/CONTRIBUTING.md") for c in gh.calls))
+
+    def test_tree_match_is_case_insensitive_and_preserves_candidate_spelling(self):
+        routes = _base_routes(**{
+            self.TREE_ROUTE: self._tree(["agents.md", "docs/contributing.MD"]),
+            "/repos/o/r/contents/docs/CONTRIBUTING.md": _contributing_payload(
+                "Contributions are welcome.\n"
+            ),
+        })
+        result, gh = _scan(routes)
+        self.assertEqual(result["signals"]["agent_guidance"]["path"], "AGENTS.md")
+        self.assertEqual(result["signals"]["contributing"]["path"], "docs/CONTRIBUTING.md")
+        contents_calls = [c for c in gh.calls if "/contents/" in c]
+        self.assertEqual(contents_calls, ["/repos/o/r/contents/docs/CONTRIBUTING.md"])
+
+    def test_tree_with_no_candidates_reports_absent_without_contents_calls(self):
+        routes = _base_routes(**{self.TREE_ROUTE: self._tree(["README.md", "src/main.py"])})
+        result, gh = _scan(routes)
+        self.assertTrue(any("/git/trees/" in c for c in gh.calls))
+        self.assertEqual(result["signals"]["agent_guidance"], {"path": None, "present": False})
+        self.assertEqual(result["signals"]["contributing"], {
+            "present": False,
+            "path": None,
+            "ai_policy": None,
+            "evidence": None,
+        })
+        self.assertEqual([c for c in gh.calls if "/contents/" in c], [])
+
+    def test_truncated_tree_falls_back_to_probes(self):
+        routes = _base_routes(**{
+            self.TREE_ROUTE: self._tree(["README.md"], truncated=True),
+        })
+        result, gh = _scan(routes)
+        self.assertTrue(any("/git/trees/" in c for c in gh.calls))
+        self.assertTrue(any(c.endswith("/contents/AGENTS.md") for c in gh.calls))
+        self.assertEqual(result["signals"]["agent_guidance"], {"path": "AGENTS.md", "present": True})
+        self.assertEqual(result["signals"]["contributing"]["path"], "CONTRIBUTING.md")
+
+    def test_tree_error_falls_back_and_still_works(self):
+        routes = _base_routes(**{self.TREE_ROUTE: scan.GitHubError(500, "boom")})
+        result, gh = _scan(routes)
+        self.assertTrue(any("/git/trees/" in c for c in gh.calls))
+        self.assertTrue(any(c.endswith("/contents/AGENTS.md") for c in gh.calls))
+        self.assertEqual(result["signals"]["agent_guidance"], {"path": "AGENTS.md", "present": True})
+        sig = result["signals"]["contributing"]
+        self.assertEqual(sig["path"], "CONTRIBUTING.md")
+        self.assertEqual(sig["ai_policy"], "not_mentioned")
+        self.assertEqual(result["fuzziness"]["observed"], 8)
+
+    def test_tree_contribution_content_error_is_unobserved(self):
+        routes = _base_routes(**{
+            self.TREE_ROUTE: self._tree(["AGENTS.md", "CONTRIBUTING.md"]),
+            "/repos/o/r/contents/CONTRIBUTING.md": scan.GitHubError(500, "boom"),
+            "/repos/o/r/contents/AGENTS.md": {"name": "AGENTS.md", "type": "file"},
+        })
+        result, gh = _scan(routes)
+        self.assertIsNone(result["signals"]["contributing"]["present"])
+        self.assertIn("contributing", result["fuzziness"]["unknown"])
 
 
 if __name__ == "__main__":
