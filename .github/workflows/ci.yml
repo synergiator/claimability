@@ -15,3 +15,5 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python -m claimability.benchmark > benchmark.json
       - run: python -c "import json;d=json.load(open('benchmark.json'));assert d['synthetic_controls']['archived']['status']=='rejected';print('controls OK')"
+      - if: matrix.python == '3.12'
+        run: docker build -t claimability:ci .

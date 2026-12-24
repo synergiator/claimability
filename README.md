@@ -21,6 +21,16 @@ Indexing is enabled by default, but an absent adapter is reported rather than si
 ## Interpret results
 `score` is conservative quality-adjusted evidence credit / 1000. `verified_score` is strictly verified outcome credit; `estimated_score` is observed-weight extrapolation and may be misleading on sparse evidence. `lower`/`upper` are policy bounds, `coverage` is observed weight fraction, and `confidence` is quality-weighted coverage. Rejected repositories must be excluded from eligible rankings. Unknown gates prevent automatic qualification. See docs/SCORING.md.
 
+## HTTP API
+Run `python -m claimability.api` (or build the included `Dockerfile`) to serve:
+- `GET /health` — liveness `{"ok": true}`.
+- `POST /scan` — synchronous lightweight GitHub-API scan for `{"url": "..."}` or batch `{"urls": [...]}`.
+- `POST /screen` — enqueue a full screen CLI run; returns `{"id": ..., "status": "queued"}`.
+- `GET /screen/{id}` — job status (`queued|running|done|failed`) and report when done.
+
+Environment: `CLAIMABILITY_HOST`, `CLAIMABILITY_PORT`, `CLAIMABILITY_DB`, `CLAIMABILITY_CACHE`,
+optional `GITHUB_TOKEN`. See `docs/API.md` for request/response examples and error codes.
+
 ## Architecture and handoff
 - `engine.py`: deterministic proxies and aggregation; `config/criteria.json`: approved rubric.
 - `providers.py`: source, grepai and OpenAI interfaces; `metadata.py`: bounded GitHub collector; `cache.py`: optional SQLite metadata cache.

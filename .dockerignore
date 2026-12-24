@@ -1,0 +1,12 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+.github
+benchmarks
+docs
+tests
+.pytest_cache
+.venv

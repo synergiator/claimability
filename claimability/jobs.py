@@ -26,9 +26,10 @@ def _now() -> str:
 
 
 def default_cache_dir() -> str:
-    return os.environ.get(
-        "CLAIMABILITY_SCREEN_CACHE",
-        os.path.join(tempfile.gettempdir(), "claimability-screen-cache"),
+    return (
+        os.environ.get("CLAIMABILITY_SCREEN_CACHE")
+        or os.environ.get("CLAIMABILITY_CACHE")
+        or os.path.join(tempfile.gettempdir(), "claimability-screen-cache")
     )
 
 
