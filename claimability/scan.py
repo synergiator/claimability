@@ -114,6 +114,12 @@ _AI_TERM_RE = re.compile(
     r")"
 )
 
+# "generated code" is an AI term unless the sentence is about SDK/codegen
+# artifacts, e.g. "Do not submit PRs that modify generated code" for AutoRest.
+_NON_AI_GENERATED_CODE_RE = re.compile(
+    r"(?i)modify\s+generated\s+code|\bfolder\b|\bsdk\b"
+)
+
 _PROHIBITION_RE = re.compile(
     r"(?i)(?:"
     r"\bnot\s+(?:accepted|accept)\b|\bdo\s+not\s+accept\b|"
@@ -122,7 +128,9 @@ _PROHIBITION_RE = re.compile(
     r"\bno\s+longer\s+accept(?:ed|s|ing)?\b|"
     r"\bdisabl\w*\b|"
     r"\bnot\s+allowed\b|\bnot\s+permitted\b|"
-    r"\bprohibit\w*\b|\bbanned\b|\bban\b|"
+    r"\bprohibit\w*\b|\bbanned\b|"
+    r"\b(?:we|maintainers?|project|repo\w*|this\s+\w+)\s+ban\b|"
+    r"\bban\s+(?:ai|llm|generative|all)\b|"
     r"\bmay\s+be\s+closed\b|"
     r"\bwill\s+be\s+(?:closed|rejected|locked)\b|"
     r"\bwill\s+(?:be\s+)?reject\w*\b|\brejected\b|"
@@ -152,12 +160,60 @@ _PROHIBITION_DOUBLE_NEGATION_AFTER_RE = re.compile(
 # "accepted by exception" or "only occasionally accepted".
 _PERMISSION_EXCEPTION_BEFORE_RE = re.compile(r"(?i)occasionally\s+(?:\w+\s+){0,3}$")
 _PERMISSION_EXCEPTION_AFTER_RE = re.compile(r"(?i)^\s*(?:\w+\s+){0,3}by\s+exception\b")
-_PERMISSION_NEGATION_BEFORE_RE = re.compile(r"(?i)\bnot\s+(?:be\s+)?$")
+_PERMISSION_NEGATION_BEFORE_RE = re.compile(
+    r"(?i)(?:\bnot|\bnever|\bdon'?t)\s+(?:be\s+)?$"
+)
 
 _PERMISSION_RE = re.compile(
     r"(?i)(?:"
     r"\bwelcome\w*\b|\ballowed\b|\bpermitted\b|\bencouraged\b|"
-    r"\baccepted\b|\bacceptable\b|\bok\b|\bokay\b|\bfine\b(?!-?tun)"
+    r"\baccepted\b|\baccepts\b|\bacceptable\b|\bok\b|\bokay\b|\bfine\b(?!-?tun)|"
+    r"\bmay\s+use\b|\bcan\s+be\s+used\b|"
+    r"\buse\s+ai(?:\s+tools?)?\s+to\s+(?:assist|help|develop|write)\b|"
+    r"\bleverage\s+ai\b"
+    r")"
+)
+
+# A qualified prohibition restricts how AI may be used (quality, scale,
+# metadata, communication, oversight) instead of banning AI contributions.
+_QUALIFIED_PROHIBITION_RE = re.compile(
+    r"(?i)(?:"
+    r"\bunreviewed\b|\buntested\b|\bunexplained\b|\bunverified\b|\blow[- ]quality\b|"
+    r"untested,\s*unreviewed|"
+    r"\bbulk\b|\bmass[- ]?submit\w*\b|\bat\s+scale\b|\bin\s+bursts?\b|\bspam\b|"
+    r"\bmetadata\b|\btrailers?\b|\bsigned-off-by\b|\bco-author\w*\b|"
+    r"\bco-signing\b|\bcommitted\s+as\b|\bcommit\s+messages?\b|"
+    r"\breply\s+to\b|\breplies\b|\bquestions\s+about\s+your\s+issue\b|"
+    r"\brespond\w*\s+to\s+review\s+comments\b|"
+    r"\bwithout\s+(?:relying|review|testing|understanding|disclosure)\b|"
+    r"\bunsupervised\b|\bautomat\w+\b|\blarge\b|\bnon[- ]atomic\b|"
+    r"\bmust\s+not\s+(?:submit|manage|approve|merge)\b|"
+    r"\bguidelines?\b|\bexpectations?\b|\bstandards?\b|\brequirements?\b|"
+    r"\bunderstood\b|\bpersonally\s+tested\b|\bpersonally\s+reviewed\b|"
+    r"\bif\s+you\s+cannot\s+explain\b|"
+    r"\barbitrarily[- ]selected\b|\bissue[- ]shopping\b|"
+    r"\breasons?\b[^.;]{0,80}\b(?:rejected|closed)\b|"
+    r"\bunsolicited\b|\bspeculative\b|\bapproved\s+issue\b"
+    r")"
+)
+
+# An explicit ban on AI-written prose overrides a permission elsewhere in the
+# document unless the sentence restricts autonomous text generation.
+_PROSE_BAN_RE = re.compile(
+    r"(?i)(?:"
+    r"\bcontributor\s+communication\b|\bpull\s+request\s+descriptions?\b|"
+    r"\bpr\s+descriptions?\b"
+    r")"
+)
+_AUTONOMY_QUALIFIER_RE = re.compile(r"(?i)\bunsupervised\b|\bautomat\w+\b")
+
+# Attribution/metadata rules say how AI may be credited, not whether AI
+# contributions are allowed.
+_ATTRIBUTION_RULE_RE = re.compile(
+    r"(?i)(?:"
+    r"\bsigned-off-by\b|\bco-authored-by\b|\btrailers?\b|"
+    r"\bcommit\s+metadata\b|\bas\s+authors?\b|\bcommitters?\b|"
+    r"\badd\s+.*\btags?\b"
     r")"
 )
 
@@ -311,35 +367,85 @@ def _is_negated_prohibition(sentence, match):
     return False
 
 
+def _is_non_ai_generated_code(sentence, term):
+    """True if a 'generated code' match refers to SDK/codegen output."""
+    if term.group(0).lower().split() != ["generated", "code"]:
+        return False
+    return bool(_NON_AI_GENERATED_CODE_RE.search(sentence))
+
+
+def _clause_bounds(sentence, pos):
+    """Return (start, end) of the semicolon-delimited clause containing pos."""
+    start = sentence.rfind(";", 0, pos) + 1
+    end = sentence.find(";", pos)
+    if end == -1:
+        end = len(sentence)
+    return start, end
+
+
+def _is_qualified_prohibition(sentence):
+    """True if the prohibition is a narrow restriction, not a blanket ban."""
+    if _PROSE_BAN_RE.search(sentence) and not _AUTONOMY_QUALIFIER_RE.search(sentence):
+        return False
+    return bool(_QUALIFIED_PROHIBITION_RE.search(sentence))
+
+
+def _sentence_evidence(sentence):
+    evidence = " ".join(sentence.split())
+    if len(evidence) > POLICY_EVIDENCE_MAX_CHARS:
+        evidence = evidence[:POLICY_EVIDENCE_MAX_CHARS].rstrip()
+    return evidence
+
+
 def _classify_sentence(sentence):
-    """Return (kind, evidence) for one sentence; kind is prohibited/permitted/None."""
-    term_matches = list(_AI_TERM_RE.finditer(sentence))
+    """Return (prohibited_evidence, permitted_evidence) for one sentence."""
+    term_matches = [
+        term for term in _AI_TERM_RE.finditer(sentence)
+        if not _is_non_ai_generated_code(sentence, term)
+    ]
     if not term_matches:
         return None, None
-    found = {}
-    for kind, pattern in (("prohibited", _PROHIBITION_RE), ("permitted", _PERMISSION_RE)):
-        for term in term_matches:
-            for match in pattern.finditer(sentence):
-                if kind == "permitted" and _is_exception_permission(sentence, match):
-                    continue
-                if kind == "prohibited" and _is_negated_prohibition(sentence, match):
-                    continue
-                proximity = min(
-                    abs(match.start() - term.end()),
-                    abs(term.start() - match.end()),
-                )
-                if proximity <= POLICY_PROXIMITY_CHARS:
-                    evidence = " ".join(sentence.split())
-                    if len(evidence) > POLICY_EVIDENCE_MAX_CHARS:
-                        evidence = evidence[:POLICY_EVIDENCE_MAX_CHARS].rstrip()
-                    found[kind] = evidence
-                    break
-            if kind in found:
+    prohibited = None
+    permitted = None
+    attribution_rule = bool(_ATTRIBUTION_RULE_RE.search(sentence))
+
+    for match in _PROHIBITION_RE.finditer(sentence):
+        if _is_negated_prohibition(sentence, match):
+            continue
+        if attribution_rule:
+            # Attribution/metadata rules are not AI-contribution prohibitions,
+            # and are not permission evidence either.
+            return None, None
+        clause_start, clause_end = _clause_bounds(sentence, match.start())
+        clause_terms = [
+            term for term in term_matches
+            if clause_start <= term.start() < clause_end
+        ]
+        if not clause_terms:
+            continue
+        proximity = min(
+            min(abs(match.start() - term.end()), abs(term.start() - match.end()))
+            for term in clause_terms
+        )
+        if proximity <= POLICY_PROXIMITY_CHARS:
+            prohibited = _sentence_evidence(sentence)
+            break
+
+    for term in term_matches:
+        for match in _PERMISSION_RE.finditer(sentence):
+            if _is_exception_permission(sentence, match):
+                continue
+            proximity = min(
+                abs(match.start() - term.end()),
+                abs(term.start() - match.end()),
+            )
+            if proximity <= POLICY_PROXIMITY_CHARS:
+                permitted = _sentence_evidence(sentence)
                 break
-    for kind in ("prohibited", "permitted"):
-        if kind in found:
-            return kind, found[kind]
-    return None, None
+        if permitted is not None:
+            break
+
+    return prohibited, permitted
 
 
 def classify_contributing_ai_policy(text):
@@ -355,18 +461,20 @@ def classify_contributing_ai_policy(text):
         normalized = " ".join(line.split())
         if not normalized:
             continue
-        line_has_prohibition = False
         for sentence in re.split(r"(?<=[.!?])\s+", normalized):
-            kind, evidence = _classify_sentence(sentence)
-            if kind == "prohibited" and prohibited is None:
-                prohibited = evidence
-                line_has_prohibition = True
-            elif kind == "permitted" and permitted is None:
-                permitted = evidence
-        if line_has_prohibition:
-            # Prohibition wins over any permission phrase on the same line.
-            return "prohibited", prohibited
+            bad, good = _classify_sentence(sentence)
+            if bad is not None and not _is_qualified_prohibition(sentence):
+                # Blanket prohibition: no permission elsewhere overrides it.
+                return "prohibited", bad
+            if bad is not None and prohibited is None:
+                prohibited = bad
+            if good is not None and permitted is None:
+                permitted = good
     if prohibited is not None:
+        if permitted is not None:
+            # The prohibition was qualified and the document explicitly
+            # permits AI, so the permission wins.
+            return "permitted", permitted
         return "prohibited", prohibited
     if permitted is not None:
         return "permitted", permitted

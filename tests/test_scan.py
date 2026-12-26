@@ -708,6 +708,214 @@ class ContributingAiPolicyTests(unittest.TestCase):
         self.assertIsNone(result["signals"]["contributing"]["present"])
         self.assertIn("contributing", result["fuzziness"]["unknown"])
 
+    def test_qualified_prohibition_with_document_permission_is_permitted(self):
+        cases = {
+            "Avalonia": (
+                "Avalonia accepts AI-assisted contributions.\n"
+                "AI-assisted pull requests that don't follow these guidelines will be closed.\n"
+            ),
+            "backstage": (
+                "You are encouraged to use tools that help you write good code, including AI tools. "
+                "However, you always need to understand and explain the changes you're proposing to make, "
+                "whether or not you used an LLM as part of your process to produce them. "
+                "**Do not submit an AI-generated PR you haven't personally understood and tested**, "
+                "as this wastes maintainers' time.\n"
+                "PRs that appear to violate this guideline will be closed without review.\n"
+            ),
+            "grails-core": (
+                "Contributions prepared with the help of generative AI tools are permitted, but the same "
+                "quality, completeness, and attribution standards apply as for any other contribution.\n"
+                "Pull requests prepared with AI tooling must also meet the following expectations — "
+                "these are the most common reasons AI-assisted contributions are rejected:\n"
+            ),
+            "WeKnora same sentence": (
+                "Using AI tools to assist your development is fine, but **automated bulk submissions and "
+                "unverified AI-generated PRs are strictly prohibited**.\n"
+            ),
+            "brainapi2": (
+                "You may use AI tools to help you write code. You remain responsible for every line you submit.\n"
+                "- Read, run and understand your change before you open the pull request. "
+                "Pull requests with untested, unreviewed or unexplained generated code will be closed.\n"
+            ),
+            "dbsight": (
+                "Using AI tools (Claude, Copilot, ChatGPT...) is fine; the project itself is built with Claude.\n"
+                "- **Say so in the PR** when a significant part was generated, and keep the PR focused. "
+                "Large unreviewed dumps of generated code will be closed.\n"
+            ),
+            "table": (
+                "- You may use AI tools to help generate code, but you remain responsible for understanding, "
+                "testing, and verifying every submitted change. "
+                "Do not submit unreviewed, low-quality, or irrelevant generated code.\n"
+                "- Do not mass-submit unrelated or low-quality AI-generated pull requests. "
+                "We treat that behavior as spam and may close the pull requests.\n"
+            ),
+            "agones": (
+                "Using AI tools to help write your PR is acceptable, **but as the author, you are responsible "
+                "for understanding every change**.\n"
+                "Listing AI tooling as a co-author, co-signing commits using an AI tool, or using the "
+                "assisted-by, co-developed or similar commit trailer is not allowed.\n"
+                "Large AI generated PRs and AI generated commit messages are not allowed.\n"
+            ),
+            "substrate": (
+                "Using AI tools to help write your PR is acceptable, but as the author, you are responsible "
+                "for understanding every change.\n"
+                "Large AI generated PRs and AI generated commit messages are not allowed.\n"
+            ),
+            "CorsixTH": (
+                "If you use AI tools, they must not submit, manage, approve, or merge pull requests, "
+                "communicate on the your behalf, or draft or make review decisions.\n"
+                "AI tools can be used to help develop, review, document, test, or refactor CorsixTH, "
+                "but must not be used to generate creative assets.\n"
+            ),
+            "dynamorio": (
+                "While you are welcome to use AI tools to assist your development, a human must always be "
+                "in charge.\n"
+                "- Communicate personally: do not use unsupervised AI to automatically generate your text "
+                "for bug reports, feature requests, Pull Request descriptions, or comments.\n"
+            ),
+            "MvvmCross": (
+                "Contributions made with the assistance of AI tools are welcome, but contributors must use "
+                "them responsibly.\n"
+                "6. Do not use AI to reply to questions about your issue or pull request. "
+                "The questions are for you, not an AI model.\n"
+            ),
+            "TypeScript": (
+                "* Don't use AI to do anything \"at scale\" in this repo (e.g. creating large numbers of "
+                "issues, PRs, or comments) unless you've discussed with a maintainer first. "
+                "Feel free to log an issue to discuss as a starting point.\n"
+                "You may use AI tools to assist in PR authorship.\n"
+            ),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                policy, evidence = classify_contributing_ai_policy(text)
+                self.assertEqual(policy, "permitted", (name, evidence))
+                self.assertIsNotNone(evidence)
+
+    def test_metadata_attribution_rule_is_not_prohibited(self):
+        cases = {
+            "basilisk": (
+                "AI-assisted development tools may be used in Basilisk development only when their use is "
+                "consistent with applicable sponsor, contractual, institutional, export-control, security, "
+                "and other legal requirements.\n"
+                "All AI-assisted contributions must be reviewed and validated by the human contributor "
+                "before submission. AI systems and AI service providers must not be identified as authors, "
+                "co-authors, committers, or contributors in Basilisk commit metadata.\n"
+            ),
+            "Mudlet": (
+                "AI agents MUST NOT add Signed-off-by tags. The human submitter is responsible for:\n"
+                "* Reviewing all AI-generated code and testing it\n"
+            ),
+            "CubeSandbox": (
+                "Do not add `Co-authored-by:` trailers for AI tools or vendors. GitHub parses that trailer "
+                "and adds the AI product to the contributors graph.\n"
+                "AI agents MUST NOT add Signed-off-by tags. Only humans can legally certify the Developer "
+                "Certificate of Origin (DCO).\n"
+            ),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                policy, _ = classify_contributing_ai_policy(text)
+                self.assertNotEqual(policy, "prohibited", name)
+
+    def test_attribution_rule_is_not_permission_evidence(self):
+        # "AI agents MUST NOT add Signed-off-by tags" neither prohibits AI
+        # contributions nor counts as permission for the blanket ban.
+        text = (
+            "AI-assisted contributions are welcome.\n"
+            "We prohibit all content created with generative AI and/or LLMs from being contributed.\n"
+            "AI agents MUST NOT add Signed-off-by tags.\n"
+        )
+        policy, _ = classify_contributing_ai_policy(text)
+        self.assertEqual(policy, "prohibited")
+
+    def test_bare_ban_with_object_phrase_is_not_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "**AI assistance is welcome.** This project is itself an AI tool; "
+            "it would be strange to ban the tooling.\n"
+        )
+        self.assertNotEqual(policy, "prohibited")
+
+    def test_ban_ai_phrasing_still_prohibited(self):
+        for text in (
+            "We ban AI-generated code.\n",
+            "This project will ban AI contributions.\n",
+            "Maintainers ban LLM-generated pull requests.\n",
+        ):
+            with self.subTest(text=text):
+                policy, _ = classify_contributing_ai_policy(text)
+                self.assertEqual(policy, "prohibited")
+
+    def test_unrelated_prohibition_across_semicolon_is_not_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "- Don't bypass hooks (`--no-verify` is banned); the pre-commit AI review is advisory, "
+            "**`ci.yml` is the hard gate**.\n"
+        )
+        self.assertEqual(policy, "not_mentioned")
+
+    def test_sdk_generated_code_is_not_ai_context(self):
+        text = (
+            "### Issues with Generated Code\n"
+            "Much of the management plane SDK code is generated from metadata specs about the REST APIs. "
+            "Do not submit PRs that modify generated code. Instead,\n"
+            "- File an issue describing the problem,\n"
+            "- Add additional methods in the 'Customizations' folder of a project\n"
+        )
+        policy, _ = classify_contributing_ai_policy(text)
+        self.assertEqual(policy, "not_mentioned")
+
+    def test_blanket_prohibitions_stay_prohibited_despite_permission(self):
+        cases = {
+            "MonoGame": (
+                "AI-assisted contributions are welcome.\n"
+                "We prohibit all content created with generative AI and/or LLMs from being contributed "
+                "to MonoGame.\n"
+            ),
+            "NewPipe": (
+                "AI contributions are acceptable.\n"
+                "* Using generative tools such as AI, LLMs, agents or any other tool is strictly prohibited.\n"
+            ),
+            "openbao": (
+                "> Use of AI in other capacity (search, discussion, &c) remains fine.\n"
+                "> Disable all generative AI agents while working on OpenBao!\n"
+            ),
+            "pouchdb": (
+                "Use of AI tools is welcome.\n"
+                "Thus, it is expressly forbidden to contribute material generated by AI, LLMs,\n"
+            ),
+            "biome": (
+                "If you are using **any kind of AI assistance** to contribute to Biome, it must be "
+                "disclosed in the pull request.\n"
+                "Please do not use AI to write pull request descriptions or contributor communication "
+                "for this project.\n"
+            ),
+            "Catima": (
+                "**Note:** submitting LLM (\"AI\") generated code is strongly discouraged, as such code is "
+                "often (subtly) incorrect.\n"
+                "Please do not use LLMs to quickly generate a \"fix\" and moving the cost of labor to me "
+                "as a reviewer.\n"
+            ),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                policy, evidence = classify_contributing_ai_policy(text)
+                self.assertEqual(policy, "prohibited", (name, evidence))
+
+    def test_sniffnet_discouragement_stays_prohibited(self):
+        text = (
+            "1. purely LLM-generated code contributions are strongly discouraged and will most likely be "
+            "rejected: you must understand and be able to defend every line you submit, and disclose AI "
+            "assistance if any was used in the process\n"
+        )
+        policy, _ = classify_contributing_ai_policy(text)
+        self.assertEqual(policy, "prohibited")
+
+    def test_qualified_prohibition_without_permission_stays_prohibited(self):
+        policy, _ = classify_contributing_ai_policy(
+            "Pull requests with untested, unreviewed or unexplained generated code will be closed.\n"
+        )
+        self.assertEqual(policy, "prohibited")
+
     def test_own_repo_clears_ai_prohibition(self):
         routes = {
             "/repos/synergiator/r": _repo(owner={"login": "synergiator"}),
