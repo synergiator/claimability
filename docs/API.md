@@ -12,6 +12,8 @@ asynchronous full-screen job queue. No authentication in v1; intended for loopba
 | `CLAIMABILITY_DB` | `/tmp/claimability-jobs.sqlite` | SQLite job database |
 | `CLAIMABILITY_CACHE` | `/tmp/claimability-screen-cache` | Checkout cache directory for full screens (overridden by `CLAIMABILITY_SCREEN_CACHE`) |
 | `GITHUB_TOKEN` | unset | Optional read-only token; raises batch cap from 5 to 50 and avoids anonymous rate limits |
+| `CLAIMABILITY_SCREEN_TIMEOUT` | `1200` | Full-screen job timeout in seconds (must exceed the clone timeout) |
+| `CLAIMABILITY_CLONE_TIMEOUT` | `900` | `git clone` timeout in seconds for one cached checkout |
 
 Bodies and tokens are never logged. Errors are JSON `{"error": code, "detail": ...}` with
 400/404/413/503.
@@ -72,7 +74,7 @@ missing or private repos, `503 rate_limited` with `reset_at`.
 
 ### `POST /screen`
 
-Enqueues a full screen CLI run (timeout 300 s, concurrency 1). Returns `202`:
+Enqueues a full screen CLI run (timeout `CLAIMABILITY_SCREEN_TIMEOUT`, default 1200 s, concurrency 1). Returns `202`:
 
 ```sh
 python - <<'PY'

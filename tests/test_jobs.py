@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from claimability.jobs import ScreenQueue, run_screen
+from claimability.jobs import SCREEN_TIMEOUT, ScreenQueue, run_screen
 
 
 def _wait(queue, job_id, statuses=("done", "failed"), timeout=5.0):
@@ -204,7 +204,8 @@ class RunScreenTests(unittest.TestCase):
             [sys.executable, "-m", "claimability", "https://github.com/o/r",
              "--no-index", "--cache", "/tmp/cache-x"],
         )
-        self.assertEqual(run.call_args.kwargs["timeout"], 300)
+        self.assertEqual(run.call_args.kwargs["timeout"], SCREEN_TIMEOUT)
+        self.assertGreaterEqual(SCREEN_TIMEOUT, 900)
         self.assertEqual(run.call_args.kwargs["env"], os.environ)
 
     def test_nonzero_returncode_raises_with_stderr(self):

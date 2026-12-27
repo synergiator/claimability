@@ -17,7 +17,11 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
-SCREEN_TIMEOUT = 300
+# Full screens of very large repositories need a shallow clone that can take
+# several minutes before the (fast) static assessment starts. Keep the job
+# timeout configurable and above the clone timeout (CLAIMABILITY_CLONE_TIMEOUT,
+# default 900s) so a slow clone is not misreported as a hung screen.
+SCREEN_TIMEOUT = int(os.environ.get("CLAIMABILITY_SCREEN_TIMEOUT", "1200"))
 REUSE_TTL = timedelta(hours=24)
 
 

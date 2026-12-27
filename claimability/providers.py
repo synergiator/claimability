@@ -8,19 +8,44 @@ class Index(Protocol):
     def search(self,path:pathlib.Path,query:str)->list: ...
 class Inference(Protocol):
     def evaluate(self,prompt:str)->dict: ...
+def _valid_checkout(path):
+    """True when path looks like a complete git checkout with a resolvable HEAD."""
+    if not (path/'.git').exists(): return False
+    try:
+        return bool(subprocess.check_output(['git','-C',str(path),'rev-parse','--verify','HEAD'],stderr=subprocess.DEVNULL,timeout=30).strip())
+    except Exception:
+        return False
 class GitSource:
+    # Cloning multi-GB repositories can take minutes; keep this above the
+    # default screen job timeout so the clone itself is not what fails,
+    # and leave enough margin for the assessment step that follows it.
+    CLONE_TIMEOUT=int(os.getenv('CLAIMABILITY_CLONE_TIMEOUT','900'))
     def __init__(self,root,refresh=False): self.root=pathlib.Path(root); self.refresh=refresh
     def acquire(self,url):
-        import hashlib
+        import hashlib,shutil
         local=pathlib.Path(url)
         if local.is_dir(): return local.resolve()
         if not url.startswith('https://'): raise ValueError('Only HTTPS URLs or local paths supported')
         target=self.root/hashlib.sha256(url.encode()).hexdigest()[:20]
         self.root.mkdir(parents=True,exist_ok=True)
-        if not target.exists(): subprocess.run(['git','clone','--depth=1','--no-tags','--',url,str(target)],check=True,timeout=300)
+        # A previous interrupted clone may have left a partial directory or a
+        # stale temp sibling. Clean those before deciding whether to clone.
+        for stale in self.root.glob(target.name+'.tmp-*'):
+            shutil.rmtree(stale,ignore_errors=True)
+        if target.exists() and not _valid_checkout(target):
+            shutil.rmtree(target,ignore_errors=True)
+        if not target.exists():
+            tmp=target.with_name(target.name+'.tmp-%d'%os.getpid())
+            shutil.rmtree(tmp,ignore_errors=True)
+            try:
+                subprocess.run(['git','clone','--depth=1','--no-tags','--',url,str(tmp)],check=True,timeout=self.CLONE_TIMEOUT)
+            except Exception:
+                shutil.rmtree(tmp,ignore_errors=True)
+                raise
+            os.replace(tmp,target)
         elif self.refresh:
             if subprocess.check_output(["git","-C",str(target),"status","--porcelain"],timeout=30).strip(): raise RuntimeError("Refusing to refresh dirty checkout")
-            subprocess.run(["git","-C",str(target),"pull","--ff-only"],check=True,timeout=300)
+            subprocess.run(["git","-C",str(target),"pull","--ff-only"],check=True,timeout=self.CLONE_TIMEOUT)
         return target.resolve()
 class GrepAIIndex:
     def __init__(self):
